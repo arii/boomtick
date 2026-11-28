@@ -18,12 +18,16 @@ SPEC.loader.exec_module(GATE)
 class DocsOnlyTests(unittest.TestCase):
     def test_allowlist(self):
         self.assertTrue(GATE.docs_only([b"docs/guide.md", b"docs/nested/a\nb.md"]))
+        self.assertTrue(GATE.docs_only([b".agents/plans/rollout.md", b"docs/guide.md"]))
         for paths in (
             [],
             [b"README.md"],
             [b"docs/app.js"],
             [b"docs/a.md", b"src/x.py"],
             [b"docs/a.MD"],
+            [b".agents/plans/runbook.py"],
+            [b".agents/skills/x/SKILL.md"],
+            [b".agents/plans/a.md", b"lib/y.ts"],
         ):
             with self.subTest(paths=paths):
                 self.assertFalse(GATE.docs_only(paths))
