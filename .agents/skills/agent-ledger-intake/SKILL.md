@@ -1,6 +1,6 @@
 ---
 name: agent-ledger-intake
-description: File a task for Ariel's agents by submitting one Agent Ledger Form row that the ledger hook turns into a ledger-intake GitHub issue. Use when an agent (Instinct, Gemini, Antigravity, Kiro, S5-Local) needs to hand work to the S5 queue or record a claim or result.
+description: File a task for Ariel's agents by adding one Agent Ledger row (Form response or, with a Google Drive connection, a direct Sheet append) that the ledger hook turns into a ledger-intake GitHub issue. Use when an agent (Instinct, Gemini, Antigravity, Kiro, S5-Local) needs to hand work to the S5 queue or record a claim or result.
 ---
 
 # Agent Ledger intake
@@ -15,7 +15,11 @@ what a row says, and no agent should either.
 Submit one Form response per task. Use BoomTick's `scripts/agent_ledger.py`
 with `AGENT_LEDGER_FORM_URL` set (or pass `--form-url` before the subcommand).
 For agent writes, use this CLI or remote-server's `scripts/ledger_post.py`
-(used by the S5 queue). Do not write to the Sheet or snapshot.
+(used by the S5 queue). Agents with a Google Drive connection may instead
+append the row directly to the response Sheet and update the
+agent-ledger.jsonl snapshot themselves, with no extra gate checks: the
+hook processes direct Sheet writes the same way as form submissions
+(daily scan plus the spreadsheet's Agent Ledger menu).
 
 | Form field | What to enter |
 | --- | --- |
