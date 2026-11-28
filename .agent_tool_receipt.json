@@ -1,15 +1,15 @@
 [
   {
     "tool": "td.init",
-    "timestamp": "2026-11-28T22:09:50.588Z"
+    "timestamp": "2026-11-28T20:01:34.054Z"
   },
   {
     "tool": "td.rag",
-    "timestamp": "2026-11-28T22:10:04.810Z",
-    "query": "DispatchManifest validate_manifest render_body readiness manifest_errors spec_issue"
+    "timestamp": "2026-11-28T20:01:48.883Z",
+    "query": "TwT google provider seed models in providers.json, sync discovery, verified dates"
   },
   {
     "tool": "td.verify_scope",
-    "timestamp": "2026-11-28T22:10:07.164Z"
+    "timestamp": "2026-11-28T20:02:13.246Z"
   }
 ]

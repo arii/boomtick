@@ -1,8 +1,74 @@
 {
   "version": 1,
-  "updated": "2026-11-08",
+  "updated": "2026-11-28",
   "defaultPricing": { "inputCostPerM": 0.1, "outputCostPerM": 0.4 },
   "models": [
+    {
+      "id": "gemini-4-neon",
+      "name": "Gemini 4 Neon",
+      "tier": "flash",
+      "maxInputTokens": 1000000,
+      "maxOutputTokens": 65536,
+      "inputCostPerM": 3.0,
+      "outputCostPerM": 15.0,
+      "reviewAfter": "2027-05-28",
+      "deprecatedAfter": null
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen",
+      "tier": "flash",
+      "maxInputTokens": 1000000,
+      "maxOutputTokens": 65536,
+      "inputCostPerM": 1.5,
+      "outputCostPerM": 7.5,
+      "reviewAfter": "2027-05-28",
+      "deprecatedAfter": null
+    },
+    {
+      "id": "gemini-4-carbon",
+      "name": "Gemini 4 Carbon",
+      "tier": "pro",
+      "maxInputTokens": 1000000,
+      "maxOutputTokens": 65536,
+      "inputCostPerM": 2.0,
+      "outputCostPerM": 10.0,
+      "reviewAfter": "2027-05-28",
+      "deprecatedAfter": null
+    },
+    {
+      "id": "gemini-4-argon",
+      "name": "Gemini 4 Argon",
+      "tier": "pro",
+      "maxInputTokens": 1000000,
+      "maxOutputTokens": 65536,
+      "inputCostPerM": 2.0,
+      "outputCostPerM": 10.0,
+      "reviewAfter": "2027-05-28",
+      "deprecatedAfter": null
+    },
+    {
+      "id": "gemini-3.8-flash",
+      "name": "Gemini 3.8 Flash",
+      "tier": "flash",
+      "maxInputTokens": 1000000,
+      "maxOutputTokens": 65536,
+      "inputCostPerM": 0.75,
+      "outputCostPerM": 3.75,
+      "reviewAfter": "2027-05-28",
+      "deprecatedAfter": null
+    },
+    {
+      "id": "gemini-3.7-flash",
+      "name": "Gemini 3.7 Flash",
+      "tier": "flash",
+      "maxInputTokens": 1000000,
+      "maxOutputTokens": 65536,
+      "inputCostPerM": 0.75,
+      "outputCostPerM": 3.75,
+      "reviewAfter": "2027-05-28",
+      "deprecatedAfter": null
+    },
     {
       "id": "gemini-3.1-pro-preview",
       "name": "Gemini 3.1 Pro (Preview)",

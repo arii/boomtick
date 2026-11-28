@@ -21,9 +21,13 @@ def test_provider_policy():
     ]
     assert [p["id"] for p in configuration if p["strict"]] == ["groq", "cloudflare"]
     assert configuration[-1]["base_url"] == "https://api.tokenfactory.nebius.com/v1"
-    assert all(
-        p["verified"]["endpoint"]["checked"] == "2026-11-16" for p in configuration
-    )
+    expected_checked = {
+        p["id"]: "2026-11-28" if p["id"] == "google" else "2026-11-16"
+        for p in configuration
+    }
+    assert {
+        p["id"]: p["verified"]["endpoint"]["checked"] for p in configuration
+    } == expected_checked
     assert configuration[0].get("rpm") is None
     assert configuration[-1]["models"] == {}
 
