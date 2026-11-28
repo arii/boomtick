@@ -7,7 +7,6 @@ import stat
 from pathlib import Path
 
 import uvicorn
-
 from twt.gateway import create_app
 from twt.store import Store
 

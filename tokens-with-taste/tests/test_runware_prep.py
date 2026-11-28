@@ -7,10 +7,10 @@ from twt.catalog import (
     OPENROUTER_URL,
     PRICE_URL,
     _all_providers,
+    catalog_models,
     configured_providers,
     disabled_providers,
     providers,
-    catalog_models,
     sync,
 )
 from twt.gateway import Gateway

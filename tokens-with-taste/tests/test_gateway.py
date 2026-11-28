@@ -482,8 +482,9 @@ def test_provider_falls_back_to_next_model_when_top_model_is_unavailable(
             gateway = Gateway(store, client, configuration)
             return await gateway.complete(REQUEST), await gateway.complete(REQUEST)
 
-    _, second = asyncio.run(scenario())
-    assert sent == ["alpha", "beta"]
+    first, second = asyncio.run(scenario())
+    assert sent == ["alpha", "beta", "beta"]
+    assert first[1] == 200 and first[2]["X-Provider-Used"] == "p0"
     assert second[1] == 200 and second[2]["X-Provider-Used"] == "p0"
 
 
@@ -584,8 +585,11 @@ def test_fallback_does_not_leave_the_free_class(store, monkeypatch):
 
 
 def test_single_blocked_model_message_appends_model_name(store, monkeypatch):
-    configuration = two_free_models(store, monkeypatch, {"alpha": {"tpm": 1}})
-    configuration[0]["strong_model"] = "alpha"
+    configuration = setup(store, monkeypatch, count=1)
+    store.replace_models(
+        "p0",
+        [{**model, "id": "alpha", "tpm": 1} for model in store.models()],
+    )
 
     def handler(request):
         return httpx.Response(200, json=reply())

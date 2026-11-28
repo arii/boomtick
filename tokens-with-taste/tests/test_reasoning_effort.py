@@ -14,7 +14,7 @@ from test_gateway import REQUEST, reply, run, setup
         (429, ["google", "nvidia", "nebius"]),
     ],
 )
-def test_glm_effort_and_free_nvidia_order_on_upstream_wire(
+def test_provider_reasoning_effort_and_free_nvidia_order_on_upstream_wire(
     store, monkeypatch, tools, nvidia_status, expected
 ):
     config = setup(store, monkeypatch, count=3)
@@ -61,10 +61,7 @@ def test_glm_effort_and_free_nvidia_order_on_upstream_wire(
             assert "chat_template_kwargs" not in payload
         else:
             assert payload["reasoning_effort"] == "low"
-            assert payload["chat_template_kwargs"] == {
-                "reasoning_effort": "low",
-                "clear_thinking": True,
-            }
+            assert "chat_template_kwargs" not in payload
         status = (
             503
             if provider == "google"
