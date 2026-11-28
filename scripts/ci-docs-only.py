@@ -7,9 +7,10 @@ from pathlib import Path
 
 
 def docs_only(paths: list[bytes]) -> bool:
-    """Skip heavy checks only for Markdown files under docs/."""
+    """Skip heavy checks only for Markdown files under docs/ or .agents/plans/."""
     return bool(paths) and all(
-        path.startswith(b"docs/") and path.endswith(b".md") for path in paths
+        path.startswith((b"docs/", b".agents/plans/")) and path.endswith(b".md")
+        for path in paths
     )
 
 
