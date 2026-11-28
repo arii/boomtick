@@ -71,10 +71,29 @@ jobs:
 
       - name: Publish MCP to npm
         if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && inputs.dry_run != true
-        run: pnpm --filter @arii/boomtick-mcp publish --no-git-checks --access public
+        run: |
+          VERSION=$(node -p "require('./mcp/package.json').version")
+          if npm view "@arii/boomtick-mcp@${VERSION}" version >/dev/null 2>&1; then
+            echo "@arii/boomtick-mcp@${VERSION} is already on npm, skipping publish"
+          else
+            pnpm --filter @arii/boomtick-mcp publish --no-git-checks --access public
+          fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        continue-on-error: true
+
+      - name: Verify MCP version is on npm
+        if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && inputs.dry_run != true
+        run: |
+          VERSION=$(node -p "require('./mcp/package.json').version")
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if npm view "@arii/boomtick-mcp@${VERSION}" version >/dev/null 2>&1; then
+              echo "npm serves @arii/boomtick-mcp@${VERSION}"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::npm does not serve @arii/boomtick-mcp@${VERSION} after publishing and waiting about 150 seconds"
+          exit 1
 
       - name: Bundle MCP into CLI & Build Python Wheel
         run: |
@@ -84,12 +103,41 @@ jobs:
           python3 -m pip install --upgrade build
           python3 -m build
 
-      - name: Publish CLI to PyPI
+      - name: Check whether CLI version is already on PyPI
+        id: pypi_exists
         if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && inputs.dry_run != true
+        run: |
+          VERSION=$(python3 -c "import tomllib;print(tomllib.load(open('cli/pyproject.toml','rb'))['project']['version'])")
+          HTTP_CODE=$(curl -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/boomtick-cli/${VERSION}/json") || HTTP_CODE=000
+          if [ "$HTTP_CODE" = "200" ]; then
+            echo "boomtick-cli ${VERSION} is already on PyPI, skipping publish"
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          elif [ "$HTTP_CODE" = "404" ]; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::PyPI check for boomtick-cli ${VERSION} returned HTTP ${HTTP_CODE}; not publishing into an unknown state"
+            exit 1
+          fi
+
+      - name: Publish CLI to PyPI
+        if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && inputs.dry_run != true && steps.pypi_exists.outputs.published != 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: cli/dist/
-        continue-on-error: true
+
+      - name: Verify CLI version is on PyPI
+        if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && inputs.dry_run != true
+        run: |
+          VERSION=$(python3 -c "import tomllib;print(tomllib.load(open('cli/pyproject.toml','rb'))['project']['version'])")
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -fsS "https://pypi.org/pypi/boomtick-cli/${VERSION}/json" >/dev/null; then
+              echo "PyPI serves boomtick-cli ${VERSION}"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::PyPI does not serve boomtick-cli ${VERSION} after publishing and waiting about 150 seconds"
+          exit 1
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
