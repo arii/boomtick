@@ -1,0 +1,15 @@
+[
+  {
+    "tool": "td.verify_scope",
+    "timestamp": "2026-11-28T22:04:07.501Z"
+  },
+  {
+    "tool": "td.init",
+    "timestamp": "2026-11-28T22:04:31.571Z"
+  },
+  {
+    "tool": "td.rag",
+    "timestamp": "2026-11-28T22:04:45.226Z",
+    "query": "ISSUE_PREFIX eligible taskRecord intake hook owner prefix repo allowlist"
+  }
+]
