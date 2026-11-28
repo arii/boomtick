@@ -329,22 +329,27 @@ transport, with no external network or credentials.
 
 ### Strong routing profile
 
-Send `model: "route:strong"` to prefer configured stronger models without
-changing `default` or the local-only route. Configure the gateway process with
-`TWT_STRONG_MODELS`, a JSON object mapping provider IDs to exact synced model IDs,
-and `TWT_OLLAMA_STRONG_MODEL`, an installed local Ollama chat model. For example,
-`TWT_STRONG_MODELS='{"nvidia":"your-synced-strong-model","nebius":"your-synced-strong-model"}'`.
-Use actual catalog IDs, these placeholders are not model recommendations.
-Run `twt sync` to validate/sync the local strong model alongside hosted catalogs.
-Ollama must have cloud disabled. Do not combine this mixed-profile service with
-`TWT_OLLAMA_MODEL`, which deliberately keeps the entire service local-only.
+Send model "route:strong" to prefer stronger models without changing
+"default" or the local-only route. Strong candidates come from the synced
+catalog: for each provider, every catalog model eligible for the request is a
+candidate, using the model ID exactly as that provider catalog entry names
+it, and the capability metadata in that row (chat, tools, JSON, context,
+limits) to decide eligibility. No model is named by hand, and
+"TWT_STRONG_MODELS" is no longer read. The local Ollama model is still
+configured by hand with "TWT_OLLAMA_STRONG_MODEL", an installed local Ollama
+chat model, because Ollama has no catalog row. Run "twt sync" to keep the
+catalog current. Ollama must have cloud disabled. Do not combine this
+mixed-profile service with "TWT_OLLAMA_MODEL", which deliberately keeps the
+entire service local-only.
 
-The strong profile tries local first, eligible free providers next, and Nebius
-last. A provider without a strong selection keeps its ordinary model selection.
-An unavailable selected strong model is skipped, never replaced with a weak
-model at that provider. Existing privacy, capabilities, cooldowns, daily budget
-and receipt accounting still apply. Set `TWT_DAILY_BUDGET_USD=5` for a $5 daily
-cap, this profile does not change or bypass the configured budget.
+The strong profile tries local first, then providers in their configured
+order, Google first and Nebius last, with free providers as first-class
+candidates alongside the paid ones. A candidate that refuses, times out, or
+is not eligible is marked unavailable and the cascade moves to the next
+catalog candidate, bounded per provider; a tier reports exhausted only after
+the candidates that can actually serve have failed. Existing privacy,
+capabilities, cooldowns, daily budget and trace/receipt accounting stay in
+place.
 
 Remote-server integration example, set in that repository's coder configuration
 (see its `docs/twt-queue.md`): `CODER_STRONG_MODEL=route:strong`.

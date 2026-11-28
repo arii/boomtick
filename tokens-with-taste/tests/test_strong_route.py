@@ -68,11 +68,17 @@ def test_strong_local_free_nebius_order_and_receipt(store, monkeypatch):
     assert trace["known_cost_usd"] == 0.05
 
 
-def test_strong_missing_selected_model_does_not_substitute():
-    model = {"provider": "nvidia", "id": "weak", "chat": True, "free": True}
-    provider = {"id": "nvidia", "strong_model": "strong", "free_only": True}
-    assert eligible_models([model], provider, {"model": "route:strong"}) == []
-    assert eligible_models([model], provider, {"model": "default"}) == [model]
+def test_strong_uses_catalog_models_not_a_named_selection():
+    provider = {'id': 'nvidia', 'strict': True, 'trains_on_free_tier': False}
+    models = [
+        strong_row('nvidia', 'model-a', True),
+        strong_row('nvidia', 'model-b', True),
+        {**strong_row('nvidia', 'model-c', True), 'chat': False},
+    ]
+    assert eligible_models(models, provider, {'model': 'route:strong'}) == models[:2]
+    assert eligible_models(models, provider, {'model': 'route:default'}) == models[:2]
+    stale = {**provider, 'strong_model': 'model-a'}
+    assert eligible_models(models, stale, {'model': 'route:strong'}) == models[:2]
 
 
 def test_strong_paid_fallback_still_obeys_budget(store, monkeypatch):
@@ -100,32 +106,32 @@ def test_strong_paid_fallback_still_obeys_budget(store, monkeypatch):
     assert not any(a["called"] for a in trace["attempts"])
 
 
-def test_strong_environment_selection_and_invalid_configuration(store, monkeypatch):
+def test_strong_ignores_strong_models_environment(store, monkeypatch):
     config = setup(store, monkeypatch, 1)
-    monkeypatch.setenv("TWT_STRONG_MODELS", '{"p0":"chat"}')
+    monkeypatch.setenv('TWT_STRONG_MODELS', '{"p0":"chat"}')
     _, status, headers = run(
         store,
         config,
         lambda request: httpx.Response(200, json=reply()),
         body={
-            "model": "route:strong",
-            "messages": [{"role": "user", "content": "hello"}],
+            'model': 'route:strong',
+            'messages': [{'role': 'user', 'content': 'hello'}],
         },
     )
     assert status == 200
-    assert store.trace(headers["X-Trace-Id"])["model"] == "chat"
-    monkeypatch.setenv("TWT_STRONG_MODELS", '{"unknown":"chat"}')
+    assert store.trace(headers['X-Trace-Id'])['model'] == 'chat'
+    monkeypatch.setenv('TWT_STRONG_MODELS', '{"unknown":"chat"}')
     _, status, headers = run(
         store,
         config,
         lambda request: httpx.Response(200, json=reply()),
         body={
-            "model": "route:strong",
-            "messages": [{"role": "user", "content": "hello"}],
+            'model': 'route:strong',
+            'messages': [{'role': 'user', 'content': 'hello'}],
         },
     )
-    assert status == 400
-    assert store.trace(headers["X-Trace-Id"])["attempts"] == []
+    assert status == 200
+    assert store.trace(headers['X-Trace-Id'])['model'] == 'chat'
 
 
 def test_local_only_mode_never_adopts_hosted_strong_providers(store, monkeypatch):
@@ -220,6 +226,7 @@ def test_strong_route_http_order_models_and_receipt(store, monkeypatch):
     response, receipts = asyncio.run(scenario())
     assert response.status_code == 200
     assert [model for _, model in sent] == [
+        'local-strong',
         "google-strong",
         "groq-strong",
         "nebius-strong",
@@ -242,6 +249,7 @@ def test_strong_route_http_order_models_and_receipt(store, monkeypatch):
     assert receipt["prompt_tokens"] is None
     trace = store.trace(receipt["trace_id"])
     assert [(a["provider"], a["model"]) for a in trace["attempts"] if a["called"]] == [
+        ('ollama', 'local-strong'),
         ("google", "google-strong"),
         ("groq", "groq-strong"),
         ("nebius", "nebius-strong"),
@@ -254,6 +262,82 @@ STRONG_REQUEST = {
 }
 
 
+def test_strong_falls_back_to_next_catalog_model_on_refusal(store, monkeypatch):
+    config = setup(store, monkeypatch, 1, provider_ids=('nebius',))
+    store.replace_models(
+        'nebius',
+        [
+            strong_row('nebius', 'first-model', False),
+            {
+                **strong_row('nebius', 'second-model', False),
+                'input_price': 0.002,
+                'output_price': 0.004,
+            },
+        ],
+    )
+    sent = []
+
+    def handler(request):
+        model = json.loads(request.content)['model']
+        sent.append(model)
+        if model == 'first-model':
+            return httpx.Response(
+                403,
+                json={'error': {'message': 'You do not have access to model first-model'}},
+            )
+        return httpx.Response(200, json=reply())
+
+    _, status, headers = run(
+        store,
+        config,
+        handler,
+        body={
+            'model': 'route:strong',
+            'messages': [{'role': 'user', 'content': 'hello'}],
+        },
+    )
+    assert status == 200
+    assert sent == ['first-model', 'second-model']
+    trace = store.trace(headers['X-Trace-Id'])
+    assert trace['model'] == 'second-model'
+    assert [
+        (attempt['provider'], attempt['model'])
+        for attempt in trace['attempts']
+        if attempt['called']
+    ] == [('nebius', 'first-model'), ('nebius', 'second-model')]
+
+
+def test_strong_attempt_bound_per_provider(store, monkeypatch):
+    config = setup(store, monkeypatch, 2, provider_ids=('google', 'nebius'))
+    store.replace_models(
+        'google',
+        [strong_row('google', f'model-{index}', True) for index in range(7)],
+    )
+    store.replace_models('nebius', [strong_row('nebius', 'nebius-strong', False)])
+    sent = []
+
+    def handler(request):
+        model = json.loads(request.content)['model']
+        sent.append(model)
+        if model.startswith('model-'):
+            return httpx.Response(
+                403,
+                json={'error': {'message': 'You do not have access to model ' + model}},
+            )
+        return httpx.Response(200, json=reply())
+
+    _, status, headers = run(
+        store,
+        config,
+        handler,
+        body={
+            'model': 'route:strong',
+            'messages': [{'role': 'user', 'content': 'hello'}],
+        },
+    )
+    assert status == 200
+    assert sent == ['model-0', 'model-1', 'model-2', 'model-3', 'model-4', 'nebius-strong']
+    assert store.trace(headers['X-Trace-Id'])['model'] == 'nebius-strong'
 def mixed_strong_config(store, monkeypatch):
     config = setup(store, monkeypatch, 3)
     for provider, name, free in zip(

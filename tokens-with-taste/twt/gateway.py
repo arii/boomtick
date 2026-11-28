@@ -72,6 +72,13 @@ OVERLOAD_COOLDOWN_DEFAULT_SECONDS = 30
 OVERLOAD_COOLDOWN_MAX_SECONDS = 300
 MODEL_UNAVAILABLE_STATUSES = (404, 410)
 MODEL_UNAVAILABLE_COOLDOWN_SECONDS = 300
+# A refused catalog candidate is one model, not a whole provider:
+# HTTP 403 joins 404/410 as a model-specific refusal.
+MODEL_REFUSAL_STATUSES = (403,) + MODEL_UNAVAILABLE_STATUSES
+# The cascade may try the next eligible catalog model from the
+# same provider, bounded so one request cannot walk a whole
+# catalog (hundreds of rows) when the provider refuses every model.
+STRONG_CANDIDATE_ATTEMPTS_PER_PROVIDER = 5
 GOOGLE_SIGNATURE_CACHE_SIZE = 1024
 # Blended USD per token used only to order paid models: input-heavy agent traffic.
 BLENDED_INPUT_WEIGHT = 0.8
@@ -269,9 +276,18 @@ def eligible_models(catalog, provider, body):
     strong_route = requested == "route:strong"
     default_route = requested in ("default", "route:default") or strong_route
     if strong_route:
-        requested = (
-            provider.get("strong_model") or provider.get("local_model") or "default"
-        )
+        # route:strong candidates are every catalog model this
+        # provider serves that is eligible for this request,
+        # in catalog rank order. No hand-set model name is
+        # consulted: the synced catalog row is the source of
+        # truth for the model id and for what it can serve.
+        # The local Ollama model is the one exception: Ollama
+        # has no catalog row, so a configured local model
+        # keeps its name.
+        if provider["id"] == "ollama":
+            requested = provider.get("local_model") or "default"
+        else:
+            requested = "default"
     elif default_route:
         requested = body.get("provider_models", {}).get(provider["id"], requested)
     if requested not in ("default", "route:default"):
@@ -281,8 +297,10 @@ def eligible_models(catalog, provider, body):
             if requested in (m["id"], f"{provider['id']}/{m['id']}")
         ]
     # Strong is a paid tier: the free-only filter is default-route
-    # behaviour. A strong candidate is the catalog model for the
-    # provider configured strong model, paid or free.
+    # behaviour. A strong candidate is any eligible catalog model
+    # for the provider, paid or free; free providers stay
+    # first-class candidates and paid candidates are ordered
+    # by catalog rank.
     if default_route and not strong_route and provider.get("free_only"):
         candidates = [m for m in candidates if m["free"]]
     if body.get("tools"):
@@ -645,6 +663,23 @@ class Gateway:
             return "overload cooldown", True
         return None
 
+    def _has_next_catalog_model(self, provider, ranked, trace, hallucinated):
+        # A refused model is skipped by its cooldown; try the next
+        # eligible catalog model from the same provider, bounded.
+        attempted = {
+            (attempt["provider"], attempt["model"])
+            for attempt in trace["attempts"]
+            if attempt["provider"] == provider["id"]
+        }
+        if len(attempted) >= STRONG_CANDIDATE_ATTEMPTS_PER_PROVIDER:
+            return False
+        return any(
+            (provider["id"], candidate["id"]) not in attempted
+            and (provider["id"], candidate["id"]) not in hallucinated
+            for candidate in ranked
+        )
+
+
     async def reserve(
         self, model, key, budget, remaining, *, defer_retry_after=False, retry_cost=None
     ):
@@ -810,54 +845,24 @@ class Gateway:
             self.store.save_trace(trace)
             return trace["response"], 400, trace_headers(trace)
         route_providers = self.providers
-        strong_selections = {}
         if body.get("model") == "route:strong":
-            try:
-                selections = json.loads(os.environ.get("TWT_STRONG_MODELS", "{}"))
-                if not isinstance(selections, dict) or any(
-                    key not in {p["id"] for p in self.strong_providers}
-                    or not isinstance(value, str)
-                    or not value.strip()
-                    for key, value in selections.items()
-                ):
-                    raise ValueError(
-                        "expected configured provider IDs and nonempty model IDs"
-                    )
-                strong_selections = selections
+            # route:strong candidates come from the synced catalog, not
+            # from a hand-set per-provider model. TWT_STRONG_MODELS is
+            # no longer read; see eligible_models(). The local Ollama
+            # model keeps its configured name because Ollama has no
+            # catalog row.
+            route_providers = list(self.strong_providers)
+            local_model = os.environ.get("TWT_OLLAMA_STRONG_MODEL")
+            if local_model:
                 route_providers = [
                     {
-                        **provider,
-                        "strong_model": selections.get(
-                            provider["id"], provider.get("strong_model")
-                        ),
+                        "id": "ollama",
+                        "base_url": f"{OLLAMA_URL}/v1",
+                        "local_model": local_model,
+                        "strict": True,
+                        "trains_on_free_tier": False,
                     }
-                    for provider in self.strong_providers
-                ]
-                local_model = os.environ.get("TWT_OLLAMA_STRONG_MODEL")
-                if local_model:
-                    route_providers = [
-                        {
-                            "id": "ollama",
-                            "base_url": f"{OLLAMA_URL}/v1",
-                            "local_model": local_model,
-                            "strong_model": local_model,
-                            "strict": True,
-                            "trains_on_free_tier": False,
-                        }
-                    ] + [p for p in route_providers if p["id"] != "ollama"]
-            except (ValueError, TypeError) as error:
-                trace.update(
-                    http_status=400,
-                    cost_usd=0,
-                    cost_complete=True,
-                    response={
-                        "error": {
-                            "message": f"Invalid strong routing configuration: {error}"
-                        }
-                    },
-                )
-                self.store.save_trace(trace)
-                return trace["response"], 400, trace_headers(trace)
+                ] + [p for p in route_providers if p["id"] != "ollama"]
             allowed = {p["id"] for p in route_providers} - disabled_providers()
             catalog = [m for m in self.store.models() if m["provider"] in allowed]
         else:
@@ -883,9 +888,9 @@ class Gateway:
                 return trace["response"], 500, trace_headers(trace)
         ordered = order_providers(route_providers, catalog, body, privacy)
         if body.get("model") == "route:strong":
-            config_order = list(strong_selections.keys()) + [
-                p["id"] for p in route_providers if p["id"] not in strong_selections
-            ]
+            # Strong order is the configured provider order:
+            # Google first, Nebius last, free providers first-class.
+            config_order = [p["id"] for p in route_providers]
             rank = {pid: idx for idx, pid in enumerate(config_order)}
             ordered.sort(key=lambda provider: rank.get(provider["id"], len(rank)))
         pending = deque(ordered)
@@ -1074,21 +1079,6 @@ class Gateway:
             attempt["request"].pop("provider_reasoning_effort", None)
             if provider["id"] in efforts:
                 attempt["request"]["reasoning_effort"] = efforts[provider["id"]]
-                if "glm-5.3" in model["id"].lower():
-                    attempt["request"]["chat_template_kwargs"] = {
-                        **body.get("chat_template_kwargs", {}),
-                        "reasoning_effort": efforts[provider["id"]],
-                        "clear_thinking": True,
-                    }
-            if (
-                provider["id"] == "nebius"
-                and model["id"].startswith("nvidia/NVIDIA-Nemotron-3-")
-                and body.get("tools")
-            ):
-                attempt["request"]["chat_template_kwargs"] = {
-                    "enable_thinking": False,
-                    **body.get("chat_template_kwargs", {}),
-                }
             if provider["id"] == "cloudflare":
                 attempt["request"]["messages"], dropped = cloudflare_messages(
                     attempt["request"].get("messages")
@@ -1218,6 +1208,10 @@ class Gateway:
                     attempt["reason"] = (
                         f"upstream model unavailable (HTTP {response.status_code})"
                     )
+                    if routed and self._has_next_catalog_model(
+                        provider, ranked, trace, hallucinated
+                    ):
+                        pending.appendleft(provider)
                     continue
                 if response.status_code == 402 or payment_required(payload):
                     attempt["reason"] = (
@@ -1231,6 +1225,13 @@ class Gateway:
                     attempt['reason'] = refusal
                     self.paid_refusal_cooldowns[key] = self.clock() + KEY_LIMIT_COOLDOWN_SECONDS
                     if routed:
+                        self.unavailable_cooldowns[key] = (
+                            self.clock() + MODEL_UNAVAILABLE_COOLDOWN_SECONDS
+                        )
+                        if self._has_next_catalog_model(
+                            provider, ranked, trace, hallucinated
+                        ):
+                            pending.appendleft(provider)
                         continue
                     response_payload = payload
                     trace['http_status'] = response.status_code
@@ -1260,6 +1261,14 @@ class Gateway:
                 if response.status_code >= 400:
                     if routed:
                         attempt["reason"] = f"upstream HTTP {response.status_code}"
+                        if response.status_code in MODEL_REFUSAL_STATUSES:
+                            self.unavailable_cooldowns[key] = (
+                                self.clock() + MODEL_UNAVAILABLE_COOLDOWN_SECONDS
+                            )
+                            if self._has_next_catalog_model(
+                                provider, ranked, trace, hallucinated
+                            ):
+                                pending.appendleft(provider)
                         continue
                     attempt["reason"] = (
                         f"non-retryable upstream HTTP {response.status_code}"

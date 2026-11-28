@@ -7,9 +7,9 @@ from test_gateway import REQUEST, reply, run, setup
 
 @pytest.mark.parametrize(
     "tools,explicit,thinking",
-    [(True, None, False), (True, True, True), (False, None, None)],
+    [(True, None, None), (True, True, True), (False, None, None)],
 )
-def test_nemotron_tools_use_documented_non_reasoning_mode(
+def test_nemotron_tools_do_not_inject_thinking_mode(
     store, monkeypatch, tools, explicit, thinking
 ):
     configuration = setup(store, monkeypatch, count=1)
