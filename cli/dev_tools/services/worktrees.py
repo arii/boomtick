@@ -37,70 +37,92 @@ def _git(args, cwd):
     return res
 
 
+def default_branch(root):
+    """Default branch name from the origin/HEAD symbolic ref.
+
+    Falls back to "main" when origin/HEAD is unset (fresh local repos,
+    self-remotes without set-head) so behavior there is unchanged.
+    Works in any layout: no paths or branch names are hardcoded.
+    """
+    res = _git(["symbolic-ref", "refs/remotes/origin/HEAD"], root)
+    if res.returncode == 0:
+        ref = res.stdout.strip()
+        prefix = "refs/remotes/origin/"
+        if ref.startswith(prefix) and len(ref) > len(prefix):
+            return ref[len(prefix):]
+    return "main"
+
+
 WARM_LINK_DIRS = ("node_modules", ".venv", "venv", ".agents/skills")
 
 
-def fast_forward_main_ref(root):
-    """Fetch origin/main and advance the local main ref without checkout.
+def fast_forward_main_ref(root, branch=None):
+    """Fetch the default branch and advance the local ref without checkout.
 
-    Checks all worktrees before updating the local main ref, so it is
-    current before branching when main is not checked out (#1139 item 6).
-    Refuses to move a diverged main or one checked out elsewhere; uses
-    ``merge --ff-only`` when main is checked out here.
+    ``branch`` defaults to the discovered default branch
+    (:func:`default_branch`). Checks all worktrees before updating the
+    local ref, so it is current before branching when the default is
+    not checked out (#1139 item 6). Refuses to move a diverged branch
+    or one checked out elsewhere; uses ``merge --ff-only`` when the
+    default is checked out here.
     Returns (updated: bool, note: str).
     """
-    res = _git(["fetch", "origin", "main"], root)
+    branch = branch or default_branch(root)
+    remote = f"origin/{branch}"
+    local_ref = f"refs/heads/{branch}"
+    res = _git(["fetch", "origin", branch], root)
     if res.returncode != 0:
         return False, "fetch failed"
     current = _git(["branch", "--show-current"], root)
-    if current.returncode == 0 and current.stdout.strip() == "main":
+    if current.returncode == 0 and current.stdout.strip() == branch:
         status = _git(["status", "--porcelain"], root)
         if status.returncode == 0 and status.stdout.strip():
             return False, "worktree dirty; not fast-forwarding"
-        merged = _git(["merge", "--ff-only", "origin/main"], root)
+        merged = _git(["merge", "--ff-only", remote], root)
         return (
             merged.returncode == 0,
             "fast-forwarded"
             if merged.returncode == 0
-            else "main diverged; not fast-forwarding",
+            else f"{branch} diverged; not fast-forwarding",
         )
-    ancestor = _git(
-        ["merge-base", "--is-ancestor", "refs/heads/main", "origin/main"], root
-    )
-    local_missing = _git(["rev-parse", "--verify", "refs/heads/main"], root)
+    ancestor = _git(["merge-base", "--is-ancestor", local_ref, remote], root)
+    local_missing = _git(["rev-parse", "--verify", local_ref], root)
     if ancestor.returncode == 0 or local_missing.returncode != 0:
         checked = _git(["worktree", "list", "--porcelain"], root)
         if checked.returncode != 0:
-            return False, "could not verify checked-out worktrees; main ref not moved"
-        if "branch refs/heads/main" in checked.stdout.splitlines():
             return (
                 False,
-                "main checked out in another worktree; main ref not moved",
+                f"could not verify checked-out worktrees; {branch} ref not moved",
+            )
+        if f"branch {local_ref}" in checked.stdout.splitlines():
+            return (
+                False,
+                f"{branch} checked out in another worktree; {branch} ref not moved",
             )
         moved = _git(
             [
                 "update-ref",
-                "refs/heads/main",
-                "origin/main",
+                local_ref,
+                remote,
                 local_missing.stdout.strip() or "0" * 40,
             ],
             root,
         )
         return (
             moved.returncode == 0,
-            "fast-forwarded main ref"
+            f"fast-forwarded {branch} ref"
             if moved.returncode == 0
-            else "main ref update refused or failed",
+            else f"{branch} ref update refused or failed",
         )
-    return False, "main diverged; not fast-forwarding"
+    return False, f"{branch} diverged; not fast-forwarding"
 
 
-def fetch_main(root):
-    """Fetch origin and fast-forward local main when clean.
+def fetch_main(root, branch=None):
+    """Fetch origin and fast-forward the default branch when clean.
 
     Returns (updated: bool, head_sha: str, note: str).
     """
-    updated, note = fast_forward_main_ref(root)
+    updated, note = fast_forward_main_ref(root, branch)
     return updated, _head_sha(root), note
 
 
@@ -230,22 +252,26 @@ def _dir_size(path):
     return total
 
 
-def create(root, name=None, base_branch="main"):
+def create(root, name=None, base_branch=None):
     """Create a managed worktree; returns (id, path, branch).
 
     Layout mirrors createSessionWorktree: ``.worktrees/wt-<hex>`` on a
     new branch derived from ``name`` (or the id when unnamed).
+    ``base_branch`` of None means the discovered default branch.
     """
     root = os.path.abspath(root)
     worktree_id = "wt-" + secrets.token_hex(4)
     branch = sanitize_name(name) if name else ""
     if not branch:
         branch = worktree_id
-    if base_branch == "main":
-        # Best-effort: local main current before branching (#1139 item 6).
-        # Fetch/divergence failures return a note (never raise), so an
-        # offline or diverged main cannot break creation.
-        fast_forward_main_ref(root)
+    if base_branch is None:
+        base_branch = default_branch(root)
+    if base_branch == default_branch(root):
+        # Best-effort: default branch current before branching
+        # (#1139 item 6). Fetch/divergence failures return a note
+        # (never raise), so an offline or diverged default cannot
+        # break creation.
+        fast_forward_main_ref(root, base_branch)
     path = os.path.join(worktrees_dir(root), worktree_id)
     if os.path.exists(path):
         raise WorktreeError(f"Worktree already exists: {path}")
@@ -259,29 +285,31 @@ def create(root, name=None, base_branch="main"):
 def create_for_issue(root, issue_id):
     """Provision a warm, dependency-linked worktree for an issue.
 
-    Ensures main is warm (fetch fast-forward + dependency sync),
-    then creates ``.worktrees/issue-<id>`` on branch
-    ``agent/issue-<id>`` from ``origin/main`` with the root's
-    dependency dirs symlinked in. Returns a status dict.
+    Ensures the default branch is warm (fetch fast-forward +
+    dependency sync), then creates ``.worktrees/issue-<id>`` on branch
+    ``agent/issue-<id>`` from the default branch's origin ref with the
+    root's dependency dirs symlinked in. Returns a status dict.
     """
     root = os.path.abspath(root)
     try:
         issue_num = int(str(issue_id))
     except (TypeError, ValueError):
         raise WorktreeError(f"Invalid issue id: {issue_id!r}")
-    _updated, head_sha, main_note = fetch_main(root)
+    base = default_branch(root)
+    remote = f"origin/{base}"
+    _updated, head_sha, main_note = fetch_main(root, base)
     synced, deps_note = warm_dependencies(root)
     branch = f"agent/issue-{issue_num}"
     path = os.path.join(worktrees_dir(root), f"issue-{issue_num}")
     if os.path.exists(path):
         raise WorktreeError(f"Worktree already exists: {path}")
     os.makedirs(worktrees_dir(root), exist_ok=True)
-    res = _git(["fetch", "origin", "main"], root)
+    res = _git(["fetch", "origin", base], root)
     if res.returncode != 0:
         raise WorktreeError(
-            f"git fetch origin/main failed: {(res.stderr or '').strip()}"
+            f"git fetch {remote} failed: {(res.stderr or '').strip()}"
         )
-    res = _git(["worktree", "add", path, "-b", branch, "origin/main"], root)
+    res = _git(["worktree", "add", path, "-b", branch, remote], root)
     if res.returncode != 0:
         raise WorktreeError(f"git worktree add failed: {(res.stderr or '').strip()}")
     linked = link_warm_deps(root, path)

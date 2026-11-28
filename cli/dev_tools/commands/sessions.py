@@ -291,8 +291,8 @@ def worktree_group():
 @click.option(
     "--base",
     "base_branch",
-    default="main",
-    help="Base branch for the new worktree branch",
+    default=None,
+    help="Base branch for the new worktree branch (default: repo default branch)",
 )
 @click.option(
     "--path", "root_path", default=None, help="Repo root override (default: git root)"
