@@ -137,7 +137,7 @@ def test_sync_public_and_skipped_providers(store):
 def test_google_sync_normalizes_listed_ids_for_tool_routing(store, monkeypatch):
     monkeypatch.setenv("GOOGLE_API_KEY", "mock-token")
     google = next(provider for provider in providers() if provider["id"] == "google")
-    model = "gemini-3.1-flash-lite"
+    model = "gemini-3.5-flash-lite"
     upstream = []
 
     def handler(request):
