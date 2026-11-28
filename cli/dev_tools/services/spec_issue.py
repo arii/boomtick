@@ -12,6 +12,8 @@ import json
 import os
 import re
 
+from pydantic import BaseModel, ValidationError, field_validator
+
 from dev_tools.services import scope_gate
 from dev_tools.utils import log_warn
 
@@ -22,6 +24,130 @@ REQUIRED_HEADERS = (
     "Scope",
     "Definition of Done",
 )
+
+# Dispatches run on a fixed $1.00 spend cap with TwT gateway routing.
+SPEND_CAP_USD = 1.00
+
+# Concrete routing pins that violate the logical-route-intent rule
+# (no named model, no fixed route order). Bare owner/repo paths are
+# deliberately not matched: they are indistinguishable from issue links.
+_ROUTE_PIN_PATTERNS = (
+    re.compile(r"\broute:(strong|default)\b"),
+    re.compile(r"\bprovider_models\b"),
+    re.compile(r"\bPROVIDER_ORDER\b"),
+    re.compile(r"\bfree[- ]first\b", re.IGNORECASE),
+    re.compile(r"\bCODER_(STRONG_)?MODEL\b"),
+    re.compile(r"\bTWT_STRONG_MODELS\b"),
+    re.compile(r"\bSTAGE_[A-Z]+_MODEL\b"),
+)
+
+_AMOUNT_RE = re.compile(r"\$\s*(\d+(?:\.\d+)?)")
+
+
+class DispatchManifest(BaseModel):
+    """Strict dispatch manifest for agent execution (all fields required)."""
+
+    allowed_files: list[str]
+    verification_command: str
+    spend_cap_usd: float
+    route_intent: str
+
+    @field_validator("allowed_files")
+    @classmethod
+    def _require_files(cls, value):
+        if not value:
+            raise ValueError("missing allowed-files")
+        return value
+
+    @field_validator("verification_command")
+    @classmethod
+    def _require_command(cls, value):
+        if not value or not value.strip():
+            raise ValueError("missing verification-command")
+        return value
+
+    @field_validator("spend_cap_usd")
+    @classmethod
+    def _require_cap(cls, value):
+        if value is None or abs(float(value) - SPEND_CAP_USD) > 1e-9:
+            raise ValueError(f"spend-cap must be ${SPEND_CAP_USD:.2f}")
+        return value
+
+    @field_validator("route_intent")
+    @classmethod
+    def _require_logical_intent(cls, value):
+        if value != "logical":
+            raise ValueError("route-intent pinned; use logical intent only")
+        return value
+
+
+def _spend_cap_usd(text):
+    """Parsed $1.00 cap, another stated amount, or None when unstated."""
+    # The amount pattern only matches digits, so float() cannot fail.
+    amounts = [float(match.group(1)) for match in _AMOUNT_RE.finditer(text or "")]
+    if any(abs(amount - SPEND_CAP_USD) < 1e-9 for amount in amounts):
+        return SPEND_CAP_USD
+    return amounts[0] if amounts else None
+
+
+def _route_intent(text):
+    """("logical", "") or ("pinned", offending token)."""
+    for pattern in _ROUTE_PIN_PATTERNS:
+        match = pattern.search(text or "")
+        if match:
+            return "pinned", match.group(0)
+    return "logical", ""
+
+
+def manifest_fields(title, body, checkout):
+    """Raw dispatch manifest values extracted without validation."""
+    text = f"{title or ''}\n{body or ''}"
+    scope = scope_status(text, checkout)
+    gates = [gate for gate in detect_gates(checkout) if not gate.startswith("Scope:")]
+    cap = _spend_cap_usd(text)
+    intent, _pin = _route_intent(text)
+    return {
+        "allowed_files": [item["path"] for item in scope if item["kind"] == "file"],
+        "verification_command": gates[0] if gates else "",
+        "spend_cap_usd": cap,
+        "route_intent": intent,
+    }
+
+
+def validate_manifest(title, body, checkout):
+    """Validated manifest dict, plus error strings naming missing fields.
+
+    Raises nothing: every gap is returned as an error string so the
+    caller can report all missing fields at once.
+    """
+    fields = manifest_fields(title, body, checkout)
+    try:
+        manifest = DispatchManifest(**fields)
+    except ValidationError as error:
+        errors = []
+        for sub in error.errors():
+            location = ".".join(str(part) for part in sub.get("loc", ()))
+            message = str(sub.get("msg", ""))
+            name = {
+                "allowed_files": "allowed-files",
+                "verification_command": "verification-command",
+                "spend_cap_usd": "spend-cap",
+                "route_intent": "route-intent",
+            }.get(location, location)
+            if "missing" in message:
+                errors.append(f"missing {name}")
+            elif location == "spend_cap_usd":
+                errors.append(f"spend-cap must be ${SPEND_CAP_USD:.2f}")
+            elif location == "route_intent":
+                _intent, pin = _route_intent(f"{title or ''}\n{body or ''}")
+                errors.append(
+                    f"route-intent pinned by {pin!r}; use logical intent only"
+                )
+            else:
+                errors.append(f"invalid {name}: {message}")
+        return None, sorted(set(errors))
+    return manifest.model_dump(), []
+
 
 SCOPE_HEADING = "## Agent scope"
 VALIDATION_HEADING = "## Validation"
@@ -141,13 +267,17 @@ def render_body(title, body, checkout):
         for gate in gates:
             lines.append(f"- [ ] `{gate}`")
         out += "\n".join(lines)
-    # Ready means: scope paths exist to enforce and the template is
-    # complete. Sections are appended above when missing, so readiness
-    # depends on content, not on whether we just added the headings.
-    ready = bool(scope) and not missing
+    # Ready means: scope paths exist to enforce, the template is
+    # complete, and the dispatch manifest validates. Sections are
+    # appended above when missing, so readiness depends on content,
+    # not on whether we just added the headings.
+    manifest, manifest_errors = validate_manifest(title, body, checkout)
+    ready = bool(scope) and not missing and not manifest_errors
     return out + "\n", {
         "ready": ready,
         "missing_headers": missing,
+        "manifest_errors": manifest_errors,
+        "manifest": manifest,
         "scope": scope,
         "gates": gates,
         "sections_added": [
