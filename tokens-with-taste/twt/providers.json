@@ -12,20 +12,68 @@
       "models": {
         "gemini-3.1-flash-lite": {
           "free": true
+        },
+        "gemini-3.7-flash": {
+          "chat": true,
+          "tools": true,
+          "json": true,
+          "json_schema": true,
+          "context_length": 1048576,
+          "max_output_tokens": 65536
+        },
+        "gemini-3.8-flash": {
+          "chat": true,
+          "tools": true,
+          "json": true,
+          "json_schema": true,
+          "context_length": 1048576,
+          "max_output_tokens": 65536
+        },
+        "gemini-4-argon": {
+          "chat": true,
+          "tools": true,
+          "json": true,
+          "json_schema": true,
+          "context_length": 1048576,
+          "max_output_tokens": 65536
+        },
+        "gemini-4-carbon": {
+          "chat": true,
+          "tools": true,
+          "json": true,
+          "json_schema": true,
+          "context_length": 1048576,
+          "max_output_tokens": 65536
+        },
+        "gemini-4-hydrogen": {
+          "chat": true,
+          "tools": true,
+          "json": true,
+          "json_schema": true,
+          "context_length": 1048576,
+          "max_output_tokens": 65536
+        },
+        "gemini-4-neon": {
+          "chat": true,
+          "tools": true,
+          "json": true,
+          "json_schema": true,
+          "context_length": 1048576,
+          "max_output_tokens": 65536
         }
       },
       "verified": {
         "endpoint": {
-          "checked": "2026-11-16",
-          "source": "https://ai.google.dev/gemini-api/docs/openai"
+          "checked": "2026-11-28",
+          "source": "https://aistudio.google.com/docs/models"
         },
         "privacy": {
-          "checked": "2026-11-16",
-          "source": "https://ai.google.dev/gemini-api/docs/pricing"
+          "checked": "2026-11-28",
+          "source": "https://aistudio.google.com/docs/pricing"
         },
         "models": {
-          "checked": "2026-11-16",
-          "source": "https://ai.google.dev/gemini-api/docs/pricing"
+          "checked": "2026-11-28",
+          "source": "https://aistudio.google.com/docs/pricing"
         }
       },
       "unverified": "Authenticated account availability, quota and billing: needs API key"
