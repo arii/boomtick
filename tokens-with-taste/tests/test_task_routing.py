@@ -7,7 +7,7 @@ from twt.gateway import bound_tool_calls, create_app
 
 
 def test_models_advertises_task_routing_and_metadata(store, monkeypatch):
-    config = setup(store, monkeypatch, 2)
+    setup(store, monkeypatch, 2)
     models = store.models()
     models[0].update(
         free=True,

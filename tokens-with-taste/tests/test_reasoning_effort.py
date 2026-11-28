@@ -61,7 +61,7 @@ def test_provider_reasoning_effort_and_free_nvidia_order_on_upstream_wire(
             assert "chat_template_kwargs" not in payload
         else:
             assert payload["reasoning_effort"] == "low"
-            assert 'chat_template_kwargs' not in payload
+            assert "chat_template_kwargs" not in payload
         status = (
             503
             if provider == "google"

@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 
 from .audit import flags_for, usage
 from .catalog import (
+    OLLAMA_URL,
     base_url,
     catalog_models,
     configured_providers,
@@ -25,8 +26,9 @@ from .catalog import (
     missing,
     ollama_running_context,
     require_local_ollama,
+)
+from .catalog import (
     providers as hosted_providers,
-    OLLAMA_URL,
 )
 from .costs import cost_upper_bound
 from .store import Store, now
@@ -682,7 +684,6 @@ class Gateway:
             for candidate in ranked
         )
 
-
     async def reserve(
         self, model, key, budget, remaining, *, defer_retry_after=False, retry_cost=None
     ):
@@ -1226,10 +1227,12 @@ class Gateway:
                     continue
                 refusal = refused_before_usage(payload)
                 if response.status_code == 403 and refusal is not None:
-                    attempt['cost_usd'] = 0.0
-                    attempt['refused_before_usage'] = True
-                    attempt['reason'] = refusal
-                    self.paid_refusal_cooldowns[key] = self.clock() + KEY_LIMIT_COOLDOWN_SECONDS
+                    attempt["cost_usd"] = 0.0
+                    attempt["refused_before_usage"] = True
+                    attempt["reason"] = refusal
+                    self.paid_refusal_cooldowns[key] = (
+                        self.clock() + KEY_LIMIT_COOLDOWN_SECONDS
+                    )
                     if routed:
                         self.unavailable_cooldowns[key] = (
                             self.clock() + MODEL_UNAVAILABLE_COOLDOWN_SECONDS
@@ -1240,7 +1243,7 @@ class Gateway:
                             pending.appendleft(provider)
                         continue
                     response_payload = payload
-                    trace['http_status'] = response.status_code
+                    trace["http_status"] = response.status_code
                     break
                 if (
                     provider["id"] == "google"

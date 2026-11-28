@@ -106,7 +106,7 @@ def test_requests_without_tools_are_not_checked(store, monkeypatch):
 
 def test_route_strong_unoffered_tool_falls_back(store, monkeypatch):
     config = setup(store, monkeypatch)
-    handler, seen = calls_to({("p0.test", "chat"): BAD, ("p1.test", "chat"): GOOD})
+    handler, _seen = calls_to({("p0.test", "chat"): BAD, ("p1.test", "chat"): GOOD})
     _, status, headers = run(store, config, handler, {**BODY, "model": "route:strong"})
     trace = store.trace(headers["X-Trace-Id"])
     assert status == 200 and trace["provider"] == "p1"
