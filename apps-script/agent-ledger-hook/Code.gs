@@ -4,7 +4,11 @@ const LABELS = {'ledger-intake': '0e8a16', insight: '5319e7'};
 // One submission at a time: the check-and-create below runs under the script lock.
 // A submission that can't get the lock in time is not filed and gets one Later reply.
 const LOCK_WAIT_MS = 30000;
-const ISSUE_PREFIX = /^\[issue\][ \t]+([a-z0-9][a-z0-9_.-]*):[ \t]+([^\r\n]+)/;
+// Accept an optional owner prefix ("arii/remote-server: ...") as well as the
+// bare repo form ("remote-server: ..."). A present owner must equal OWNER so a
+// row cannot file into another owner's identically named repo. Group 2 is the
+// short repo name used for allowlist checks; taskRecord reattaches OWNER.
+const ISSUE_PREFIX = /^\[issue\][ \t]+(?:([a-z0-9][a-z0-9_.-]*)\/)?([a-z0-9][a-z0-9_.-]*):[ \t]+([^\r\n]+)/;
 const HTTPS_LINK = /^https:\/\/(?:\[[\da-f:.]+\]|[^\s/?#:@\\"<>`]+)(?::\d+)?(?:[/?#][^\s\\"<>`]*)?$/i;
 const TASK_KEY = /^task-[a-z0-9-]+$/i;
 const SCAN_WATERMARK = 'LAST_SCANNED_ROW';
@@ -55,7 +59,14 @@ function eligible(row, props) {
     return false;
   }
   const match = ISSUE_PREFIX.exec(row.note);
-  if (!match || !match[2].trim() || !allowlist(props.ALLOWED_REPOS).includes(match[1])) {
+  if (!match || !match[3].trim()) {
+    return false;
+  }
+  const [owner, repo] = [match[1], match[2]];
+  if (!allowlist(props.ALLOWED_REPOS).includes(repo)) {
+    return false;
+  }
+  if (owner && owner !== OWNER) {
     return false;
   }
   return !row.link || HTTPS_LINK.test(row.link) || TASK_KEY.test(row.link);
@@ -79,7 +90,10 @@ function taskFields(note) {
 // The form has no title or repo columns, so both come from the "[issue] <repo>: <title>" prefix.
 // repo is the full owner/name form, e.g. arii/remote-server.
 function taskRecord(note) {
-  const [, repo, title] = ISSUE_PREFIX.exec(note);
+  const found = ISSUE_PREFIX.exec(note);
+  const owner = found && found[1];
+  const repo = found && (owner === undefined || owner === OWNER) ? found[2] : '';
+  const title = found ? found[3] : '';
   const fields = taskFields(note);
   return {
     title: title.trim(), repo: OWNER + '/' + repo,
@@ -284,7 +298,10 @@ function intake(row, range, store, props) {
     submitDone(range, row.source, key, issueUrl, store);
     return;
   }
-  const [, repo, rawTitle] = ISSUE_PREFIX.exec(row.note);
+  const found = ISSUE_PREFIX.exec(row.note);
+  const repo = found && (!found[1] || found[1] === OWNER) ? found[2] : '';
+  const rawTitle = found ? found[3] : '';
+  if (!repo || !rawTitle.trim()) throw new Error('Agent Ledger: intake note lost its prefix.');
   const token = installationToken(props, repo);
   const repoPath = '/repos/' + OWNER + '/' + encodeURIComponent(repo);
   if (hasLedgerIssue(repo, key, token)) return;
