@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.25.0](https://github.com/arii/boomtick/compare/cli-v0.24.0...cli-v0.25.0) (2026-11-28)
+
+
+### Features
+
+* **ci:** classify agent plan markdown as docs-only ([#1485](https://github.com/arii/boomtick/issues/1485)) ([#1505](https://github.com/arii/boomtick/issues/1505)) ([465894c](https://github.com/arii/boomtick/commit/465894cdcbd8f26d80a91d7f109f89df271022a8))
+* **cli:** enforce strict Pydantic dispatch manifest validation for issue specs ([#1480](https://github.com/arii/boomtick/issues/1480)) ([#1503](https://github.com/arii/boomtick/issues/1503)) ([0adabf7](https://github.com/arii/boomtick/commit/0adabf7b0cbac29e2886721ac867d1a08f612e30))
+
 ## [0.24.0](https://github.com/arii/boomtick/compare/cli-v0.23.1...cli-v0.24.0) (2026-11-28)
 
 
