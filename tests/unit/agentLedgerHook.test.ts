@@ -29,6 +29,10 @@ describe('Agent Ledger issue eligibility', () => {
     expect(eligible({ ...row, note: '[issue] posture-guard: Check posture\nDetails here.' }, props)).toBe(true);
   });
 
+  it('accepts the owner/ prefix form current agents submit', () => {
+    expect(eligible({ ...row, note: '[issue] arii/remote-server: Check queue\nProblem: x\nDone when: y\nOut of scope: z' }, props)).toBe(true);
+  });
+
   it.each([
     { status: 'Done' },
     { status: 'Later' },
@@ -38,7 +42,7 @@ describe('Agent Ledger issue eligibility', () => {
     { source: 'unknown' },
     { note: 'Please [issue] remote-server: Check queue' },
     { note: '[issue] other-repo: Check queue' },
-    { note: '[issue] arii/remote-server: Check queue' },
+    { note: '[issue] evil/remote-server: Check queue' },
     { note: '[issue] remote-server: ' },
     { link: 'http://example.com' },
     { link: 'https:///missing-host' },
@@ -206,6 +210,14 @@ describe('Agent Ledger required task shape', () => {
     expect(payload.labels).toEqual(['ledger-intake', 'insight']);
     expect(h.outcome).toHaveBeenCalledTimes(1);
     expect(h.outcome.mock.calls[0][2]).toBe('Done');
+  });
+
+  it('files owner-prefixed notes into the bare-form repo', () => {
+    const h = harness();
+    h.run('[issue] arii/remote-server: Owned probe\nProblem: p\nDone when: d\nOut of scope: s');
+    const issues = h.request.mock.calls.filter(([path]) => path.endsWith('/issues'));
+    expect(issues).toHaveLength(1);
+    expect(issues[0][0]).toContain('/repos/arii/remote-server/issues');
   });
 
   it('accepts CRLF and multiline values without treating an empty header as content', () => {
