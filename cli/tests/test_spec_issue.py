@@ -5,7 +5,6 @@ import json
 from unittest.mock import patch
 
 from click.testing import CliRunner
-
 from dev_tools.cli import cli
 from dev_tools.services import spec_issue as spec
 
@@ -33,7 +32,7 @@ Fix it.
 
 # Scope
 
-Touches mcp/src/tool.ts.
+Touches mcp/src/tool.ts. Spend cap is $1.00. Route intent: logical default route.
 
 # Definition of Done
 
@@ -158,3 +157,39 @@ def test_cli_not_ready_exits_1(tmp_path):
         )
     assert result.exit_code == 1
     assert json.loads(result.output)["ready"] is False
+
+
+def test_manifest_accepts_complete_spec(tmp_path):
+    root = _checkout(tmp_path)
+    manifest, errors = spec.validate_manifest("Fix login", FULL_BODY, str(root))
+    assert errors == []
+    assert manifest["spend_cap_usd"] == 1.0
+    assert manifest["verification_command"]
+    assert manifest["allowed_files"] == ["mcp/src/tool.ts"]
+
+
+def test_manifest_rejects_each_missing_field(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    manifest, errors = spec.validate_manifest("t", "no sections here", str(empty))
+    assert manifest is None
+    assert "missing allowed-files" in errors
+    assert "missing verification-command" in errors
+    assert any("spend-cap" in error for error in errors)
+
+
+def test_manifest_rejects_wrong_cap_and_pinned_route(tmp_path):
+    root = _checkout(tmp_path)
+    over = FULL_BODY.replace("$1.00", "$5.00")
+    _, errors = spec.validate_manifest("t", over, str(root))
+    assert any("spend-cap" in error for error in errors)
+    pinned = FULL_BODY + "\nUse route:strong for this task."
+    _, pinned_errors = spec.validate_manifest("t", pinned, str(root))
+    assert any("route-intent" in error for error in pinned_errors)
+
+
+def test_render_body_reports_manifest_errors(tmp_path):
+    root = _checkout(tmp_path)
+    _, report = spec.render_body("Fix login", BARE_BODY, str(root))
+    assert report["ready"] is False
+    assert report["manifest_errors"]
