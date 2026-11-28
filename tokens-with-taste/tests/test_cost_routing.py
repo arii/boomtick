@@ -1,4 +1,4 @@
-"""Cross-provider cost routing: free first, then cheapest paid by blended price, unknown price last."""
+"""Cross-provider cost routing: cheapest by blended price (free models carry 0.0 prices), unknown price last."""
 
 import httpx
 import pytest
