@@ -11,5 +11,14 @@
   {
     "tool": "td.verify_scope",
     "timestamp": "2026-11-28T20:02:13.246Z"
+  },
+  {
+    "tool": "td.verify_scope",
+    "timestamp": "2026-11-28T23:44:50.254Z"
+  },
+  {
+    "tool": "td.rag",
+    "timestamp": "2026-11-28T23:45:08.924Z",
+    "query": "worktree create default branch origin HEAD fetch"
   }
 ]
