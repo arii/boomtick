@@ -49,7 +49,7 @@ def default_branch(root):
         ref = res.stdout.strip()
         prefix = "refs/remotes/origin/"
         if ref.startswith(prefix) and len(ref) > len(prefix):
-            return ref[len(prefix):]
+            return ref[len(prefix) :]
     return "main"
 
 
@@ -306,9 +306,7 @@ def create_for_issue(root, issue_id):
     os.makedirs(worktrees_dir(root), exist_ok=True)
     res = _git(["fetch", "origin", base], root)
     if res.returncode != 0:
-        raise WorktreeError(
-            f"git fetch {remote} failed: {(res.stderr or '').strip()}"
-        )
+        raise WorktreeError(f"git fetch {remote} failed: {(res.stderr or '').strip()}")
     res = _git(["worktree", "add", path, "-b", branch, remote], root)
     if res.returncode != 0:
         raise WorktreeError(f"git worktree add failed: {(res.stderr or '').strip()}")
