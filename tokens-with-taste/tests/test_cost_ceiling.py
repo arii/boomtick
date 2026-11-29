@@ -1,4 +1,5 @@
 import asyncio
+import json
 import random
 
 import httpx
@@ -137,6 +138,133 @@ def asgi(store, config, handler, call):
             return await call(client)
 
     return asyncio.run(scenario())
+
+
+def queue_request(store, config, handler, phase, ceiling, **body):
+    return asgi(
+        store,
+        config,
+        handler,
+        lambda c: c.post(
+            "/v1/chat/completions",
+            json={**BODY, "model": "route:strong", **body},
+            headers={"X-TwT-Queue-Phase": phase, "X-Max-Cost-Usd": str(ceiling)},
+        ),
+    )
+
+
+def test_queue_free_phase_uses_only_zero_priced_candidates(store, monkeypatch):
+    config = setup(store, monkeypatch, 3, ["google", "nebius", "groq"])
+    row = next(m for m in store.models() if m["provider"] == "google")
+    store.replace_models(
+        "google",
+        [
+            {**row, "id": name, "free": flag, "input_price": 0, "output_price": 0}
+            for name, flag in [("a-26b", False), ("b-26b", True)]
+        ],
+    )
+    called = []
+
+    def upstream(request):
+        assert request.url.host == "google.test"
+        model = json.loads(request.content)["model"]
+        called.append(model)
+        if model == "a-26b":
+            raise httpx.ReadTimeout("no answer")
+        return httpx.Response(200, json=reply())
+
+    response = queue_request(store, config, upstream, "free", 0)
+    assert response.status_code == 200
+    assert called == ["a-26b", "b-26b"]
+    trace = store.trace(response.headers["X-Trace-Id"])
+    assert trace["queue_phase"] == "free"
+    assert trace["attempts"][0]["reason"] == "timeout"
+    assert trace["cost_usd"] == 0
+
+
+@pytest.mark.parametrize("ceiling, expected", [(0.05, 200), (0.0248, 502)])
+def test_queue_nebius_advances_past_billed_reasoning_only_reply(
+    store, monkeypatch, ceiling, expected
+):
+    config = setup(store, monkeypatch, 2, ["groq", "nebius"])
+    row = next(m for m in store.models() if m["provider"] == "nebius")
+    store.replace_models(
+        "nebius",
+        [
+            {**row, "id": "cheap-1.7b", "input_price": 1e-7, "output_price": 1e-7},
+            {**row, "id": "nano-30b", "input_price": 1e-7, "output_price": 1e-7},
+            {**row, "id": "short-output-27b", "max_output_tokens": 4096},
+            {**row, "id": "no-tools-27b", "tools": False},
+            {**row, "id": "unknown-price-20b", "input_price": None},
+            {**row, "id": "reasoner-30b", "input_price": 1e-5, "output_price": 2e-5},
+            {**row, "id": "coder-27b", "input_price": 2e-5, "output_price": 4e-5},
+        ],
+    )
+    called = []
+
+    def upstream(request):
+        assert request.url.host == "nebius.test"
+        model = json.loads(request.content)["model"]
+        called.append(model)
+        if model == "reasoner-30b":
+            payload = reply(reasoning=20, finish="length")
+            payload["choices"][0]["message"].update(
+                content="", reasoning_content="thinking", function_call={}
+            )
+            return httpx.Response(200, json=payload)
+        return httpx.Response(200, json=reply())
+
+    response = queue_request(store, config, upstream, "nebius", ceiling)
+    assert response.status_code == expected
+    trace = store.trace(response.headers["X-Trace-Id"])
+    assert trace["queue_phase"] == "nebius"
+    first, second = trace["attempts"]
+    assert first["http_status"] == 200
+    assert "no content" in first["reason"]
+    assert first["cost_usd"] == pytest.approx(0.0005)
+    if expected == 200:
+        assert called == ["reasoner-30b", "coder-27b"]
+        assert second["reason"] == "success"
+        assert trace["cost_usd"] == pytest.approx(0.0015)
+    else:
+        assert called == ["reasoner-30b"]
+        assert second["reason"].startswith("request cost ceiling")
+        assert not second["called"]
+
+
+def test_queue_nebius_bounds_failed_candidates(store, monkeypatch):
+    config = setup(store, monkeypatch, 1, ["nebius"])
+    row = store.models()[0]
+    store.replace_models("nebius", [{**row, "id": f"model-{n}-20b"} for n in range(8)])
+    called = []
+
+    def upstream(request):
+        called.append(json.loads(request.content)["model"])
+        return httpx.Response(200, json={"choices": []})
+
+    response = queue_request(store, config, upstream, "nebius", 100)
+    assert response.status_code == 502
+    assert called == [f"model-{n}-20b" for n in range(5)]
+
+
+@pytest.mark.parametrize(
+    "phase, ceiling, body",
+    [
+        ("free", 1, {}),
+        ("nebius", 0, {}),
+        ("other", 1, {}),
+        ("free", 0, {"model": "explicit-pin"}),
+        ("free", 0, {"model": "default", "provider_models": {"p0": "chat"}}),
+    ],
+)
+def test_queue_phase_rejects_unbounded_or_pinned_routes(
+    store, monkeypatch, phase, ceiling, body
+):
+    config = setup(store, monkeypatch, 1)
+    response = queue_request(
+        store, config, lambda _: pytest.fail("dispatched"), phase, ceiling, **body
+    )
+    assert response.status_code == 400
 
 
 @pytest.mark.parametrize("value", ["-1", "nan", "inf", "abc", ""])

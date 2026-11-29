@@ -180,6 +180,16 @@ attempt is skipped without dispatch and its reason starts with
 heuristic estimate, not certified provider billing: it assumes the provider
 bills at catalog prices and honors `max_tokens`. `/v1/models`
 lists `request_cost_ceiling` in `features` so clients can check support first.
+
+Queue callers can opt into `queue_routing_phases` (also advertised by
+`/v1/models`) with `X-TwT-Queue-Phase`. The `free` phase requires a zero
+ceiling and tries only zero-priced candidates. After exhausting its bounded
+free retries, the caller can request `nebius` with a positive ceiling equal
+to its reconciled remaining budget. This phase tries only priced, eligible
+Nebius coding models and advances after empty or reasoning-only responses.
+All paid attempts share the request ceiling, including failed responses.
+Queue phases require an unpinned route, log the phase on the trace, and leave
+normal default/strong routing unchanged.
 An exhausted waterfall returns an error with every skip/failure reason,
 including every missing credential env var. No mock completion is available.
 
