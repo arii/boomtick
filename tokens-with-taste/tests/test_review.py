@@ -99,7 +99,11 @@ def test_concurrent_429s_preserve_longest_cooldown(store, monkeypatch):
                 release_short.set()
                 await asyncio.wait_for(short_request, timeout=2)
             assert started == 2
-            assert gateway.cooldowns[("p0", "chat")] == 1100
+            assert gateway.cooldowns[("p0", "chat")] == (
+                1100,
+                "Retry-After cooldown",
+                True,
+            )
 
     asyncio.run(scenario())
 
