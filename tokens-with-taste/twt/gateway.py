@@ -541,6 +541,32 @@ def cloudflare_messages(messages):
     return flat, dropped
 
 
+THOUGHT_BLOCK_RE = re.compile(
+    r"<thought>.*?</thought>|<thinking>.*?</thinking>", re.IGNORECASE | re.DOTALL
+)
+
+
+def strip_leaked_thoughts(content):
+    """Drop model-emitted thought blocks echoed in assistant history.
+
+    Gemma-style models emit literal <thought>...</thought> text alongside
+    function calls; when that turn is replayed as history the leaked block
+    confuses the next turn and burns context on every retry (22k-token
+    trace that ended MALFORMED_RESPONSE). Only exact thought/thinking
+    blocks are removed; all other content passes through untouched.
+    Never raises.
+    """
+    try:
+        if not isinstance(content, str):
+            return content
+        lowered = content.lower()
+        if "<thought>" not in lowered and "<thinking>" not in lowered:
+            return content
+        return THOUGHT_BLOCK_RE.sub("", content)
+    except (re.error, TypeError, AttributeError):
+        return content
+
+
 def google_tool_signature(call):
     extra = call.get("extra_content")
     google = extra.get("google") if isinstance(extra, dict) else None
@@ -657,6 +683,10 @@ class Gateway:
                 else None
             )
             if not isinstance(calls, list) or not calls:
+                content = message.get("content") if isinstance(message, dict) else None
+                cleaned = strip_leaked_thoughts(content)
+                if cleaned is not content and isinstance(message, dict):
+                    message = {**message, "content": cleaned}
                 history.append(message)
                 continue
             restored = []
@@ -695,7 +725,7 @@ class Gateway:
                 )
                 if isinstance(call_id, str):
                     converted_ids.add(call_id)
-            content = message.get("content")
+            content = strip_leaked_thoughts(message.get("content"))
             parts = [content] if isinstance(content, str) and content else []
             history.append(
                 {
