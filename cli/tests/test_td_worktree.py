@@ -137,6 +137,47 @@ def test_create_for_issue_provisions_branch(origin_repo):
     assert "linked_deps" in status
 
 
+@pytest.fixture()
+def leader_repo(tmp_path):
+    """Repo whose default branch is not main (mirrors arii/hrm: leader)."""
+    root = tmp_path / "leader-repo"
+    root.mkdir()
+    _git(["init", "-q", "-b", "leader"], root)
+    _git(["config", "user.email", "t@t"], root)
+    _git(["config", "user.name", "t"], root)
+    (root / "README.md").write_text("hi\n")
+    _git(["add", "."], root)
+    _git(["commit", "-qm", "init"], root)
+    _git(["remote", "add", "origin", str(root)], root)
+    _git(["fetch", "-q", "origin"], root)
+    _git(
+        ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/leader"],
+        root,
+    )
+    return root
+
+
+def test_default_branch_discovers_non_main(leader_repo):
+    assert wt.default_branch(str(leader_repo)) == "leader"
+
+
+def test_default_branch_falls_back_to_main(repo):
+    assert wt.default_branch(str(repo)) == "main"
+
+
+def test_create_for_issue_uses_discovered_default_branch(leader_repo):
+    status = wt.create_for_issue(str(leader_repo), 7)
+    assert status["worktreeId"] == "issue-7"
+    base_sha = subprocess.run(
+        ["git", "rev-parse", "origin/leader"],
+        cwd=str(leader_repo),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert status["base_sha"] == base_sha
+
+
 def test_create_for_issue_rejects_bad_id(origin_repo):
     with pytest.raises(wt.WorktreeError, match="Invalid issue id"):
         wt.create_for_issue(str(origin_repo), "nope")
