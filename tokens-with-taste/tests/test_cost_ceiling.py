@@ -232,6 +232,45 @@ def test_queue_nebius_advances_past_billed_reasoning_only_reply(
         assert not second["called"]
 
 
+def test_queue_google_phase_uses_only_paid_google_candidates(store, monkeypatch):
+    """Paid google phase: priced google coding models only, free excluded."""
+    config = setup(store, monkeypatch, 3, ["google", "nebius", "groq"])
+    row = next(m for m in store.models() if m["provider"] == "google")
+    store.replace_models(
+        "google",
+        [
+            {**row, "id": "paid-flash", "input_price": 2.5e-7, "output_price": 1.5e-6},
+            {
+                **row,
+                "id": "free-lite",
+                "input_price": 0,
+                "output_price": 0,
+                "free": True,
+            },
+            {
+                **row,
+                "id": "no-tools",
+                "input_price": 2.5e-7,
+                "output_price": 1.5e-6,
+                "tools": False,
+            },
+        ],
+    )
+    called = []
+
+    def upstream(request):
+        assert request.url.host == "google.test"
+        model = json.loads(request.content)["model"]
+        called.append(model)
+        return httpx.Response(200, json=reply())
+
+    response = queue_request(store, config, upstream, "google", 0.5)
+    assert response.status_code == 200
+    assert called == ["paid-flash"]
+    trace = store.trace(response.headers["X-Trace-Id"])
+    assert trace["queue_phase"] == "google"
+
+
 def test_queue_nebius_bounds_failed_candidates(store, monkeypatch):
     config = setup(store, monkeypatch, 1, ["nebius"])
     row = store.models()[0]
@@ -252,6 +291,7 @@ def test_queue_nebius_bounds_failed_candidates(store, monkeypatch):
     [
         ("free", 1, {}),
         ("nebius", 0, {}),
+        ("google", 0, {}),
         ("other", 1, {}),
         ("free", 0, {"model": "explicit-pin"}),
         ("free", 0, {"model": "default", "provider_models": {"p0": "chat"}}),
