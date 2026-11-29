@@ -1,1 +1,0 @@
-{"tool":"agent.submit_pr","session":"/srv/repos/boomtick/.worktrees/fix-google-catalog","ok":false,"ms":1,"ts":"2026-11-28T20:01:04.281Z","detail":"missing mandatory tool receipts (usedRag=false, usedScope=false). Run td init (or init-and-rag) or repo read-agent-context first, then td verify-scope and td audit-worktree."}
