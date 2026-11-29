@@ -71,6 +71,11 @@ OVERLOAD_STATUSES = (503, 529)
 # 5xx statuses that signal provider unavailability. A 500 or 501 can come from one bad request, so it sets no cooldown.
 OVERLOAD_COOLDOWN_STATUSES = (502, 503, 504, 529)
 OVERLOAD_COOLDOWN_DEFAULT_SECONDS = 30
+# Single-map TTL ceiling: no cooldown may park a model longer than
+# this. A 52,154s OpenRouter free-tier reset once stalled dispatches
+# for hours; re-probing every few minutes re-cools when quota is
+# genuinely exhausted.
+COOLDOWN_TTL_MAX_SECONDS = 300
 OVERLOAD_COOLDOWN_MAX_SECONDS = 300
 MODEL_UNAVAILABLE_STATUSES = (404, 410)
 MODEL_UNAVAILABLE_COOLDOWN_SECONDS = 300
@@ -188,7 +193,7 @@ def upstream_cooldown(response, payload, openrouter=False):
             reset = _reset_delay(fields.get("X-RateLimit-Reset"))
             if reset is not None:
                 delay = max(delay, reset)
-    return delay
+    return min(delay, COOLDOWN_TTL_MAX_SECONDS)
 
 
 TPM_LIMIT = re.compile(
@@ -531,11 +536,10 @@ class Gateway:
         )
         self.clock = clock
         self.calls = defaultdict(deque)
+        # Single short-TTL cooldown map: key -> (retry_at, reason, wait).
+        # wait=True entries (429, transport) may sleep then retry; the
+        # rest skip the model outright. Later deadlines win on overlap.
         self.cooldowns = {}
-        self.transport_cooldowns = {}
-        self.overload_cooldowns = {}
-        self.unavailable_cooldowns = {}
-        self.paid_refusal_cooldowns = {}
         # (provider, model) -> smallest estimated size upstream rejected with HTTP 413.
         self.too_large = {}
         # (provider, model) -> TPM limit Groq stated in an error body.
@@ -644,6 +648,13 @@ class Gateway:
                     if len(self.google_signatures) > GOOGLE_SIGNATURE_CACHE_SIZE:
                         self.google_signatures.pop(next(iter(self.google_signatures)))
 
+    def cool(self, key, ttl, reason, wait):
+        """Record a cooldown; the later deadline wins; TTL capped short."""
+        deadline = self.clock() + min(ttl, COOLDOWN_TTL_MAX_SECONDS)
+        entry = self.cooldowns.get(key)
+        if entry is None or deadline > entry[0]:
+            self.cooldowns[key] = (deadline, reason, wait)
+
     def model_block(self, provider, model, size):
         """Return (reason, hard) when per-model state rules the model out, else None.
 
@@ -661,13 +672,14 @@ class Gateway:
                 f"request too large: HTTP 413 seen at ~{self.too_large[key]} tokens",
                 False,
             )
-        current = self.clock()
-        if self.unavailable_cooldowns.get(key, 0) > current:
-            return "model unavailable cooldown", True
-        if not model["free"] and self.paid_refusal_cooldowns.get(key, 0) > current:
-            return "paid attempt refused at $0 cap", True
-        if self.overload_cooldowns.get(key, 0) > current:
-            return "overload cooldown", True
+        entry = self.cooldowns.get(key)
+        if (
+            entry is not None
+            and entry[0] > self.clock()
+            and not entry[2]
+            and (entry[1] != "paid attempt refused at $0 cap" or not model["free"])
+        ):
+            return entry[1], True
         return None
 
     def _has_next_catalog_model(self, provider, ranked, trace, hallucinated):
@@ -706,33 +718,30 @@ class Gateway:
                             None,
                         )
                 current = self.clock()
-                if self.unavailable_cooldowns.get(key, 0) > current:
-                    return "model unavailable cooldown", waited, None
+                entry = self.cooldowns.get(key)
                 if (
-                    not model["free"]
-                    and self.paid_refusal_cooldowns.get(key, 0) > current
+                    entry is not None
+                    and entry[0] > current
+                    and not entry[2]
+                    and (
+                        entry[1] != "paid attempt refused at $0 cap"
+                        or not model["free"]
+                    )
                 ):
-                    return "paid attempt refused at $0 cap", waited, None
+                    return entry[1], waited, None
+                wait_until, wait_reason = 0, "Retry-After cooldown"
+                if entry is not None and entry[0] > current and entry[2]:
+                    # Only a 429 entry ("Retry-After cooldown") may skip
+                    # the wait on a routed request; a transport entry
+                    # still sleeps it out, as before.
+                    if defer_retry_after and entry[1] == "Retry-After cooldown":
+                        return entry[1], waited, None
+                    wait_until, wait_reason = entry[0], entry[1]
                 window = self.calls[key]
                 while window and window[0] <= current - 60:
                     window.popleft()
-                if self.overload_cooldowns.get(key, 0) > current:
-                    return "overload cooldown", waited, None
-                transport_until = self.transport_cooldowns.get(key, 0)
-                retry_until = self.cooldowns.get(key, 0)
-                if defer_retry_after and retry_until > current:
-                    reason = (
-                        "transport failure cooldown"
-                        if transport_until > current
-                        else "Retry-After cooldown"
-                    )
-                    return reason, waited, None
-                delay = max(0, retry_until - current, transport_until - current)
-                reason = (
-                    "transport failure cooldown"
-                    if transport_until > retry_until
-                    else "Retry-After cooldown"
-                )
+                delay = max(0, wait_until - current)
+                reason = wait_reason
                 if model.get("rpm") is not None and len(window) >= model["rpm"]:
                     delay = (
                         max(delay, window[0] + 60 - current) if window else float("inf")
@@ -1026,7 +1035,7 @@ class Gateway:
             if reason:
                 attempt["reason"] = reason
                 if reason == "Retry-After cooldown":
-                    rate_deadlines.append(self.cooldowns[key])
+                    rate_deadlines.append(self.cooldowns[key][0])
                 elif reason not in (
                     "daily budget reached or paid model price unknown",
                     "local RPM limit",
@@ -1165,17 +1174,14 @@ class Gateway:
                     ):
                         # Groq states the exact wait; it replaces the 60s default.
                         cooldown = details[3] or cooldown
-                    self.cooldowns[key] = max(
-                        self.cooldowns.get(key, 0), self.clock() + cooldown
-                    )
-                    rate_deadlines.append(self.cooldowns[key])
+                    self.cool(key, cooldown, "Retry-After cooldown", True)
+                    rate_deadlines.append(self.cooldowns[key][0])
                     if not routed and model["free"] and key not in retried:
                         retried.add(key)
                         pending.appendleft(provider)
                 if response.status_code in OVERLOAD_COOLDOWN_STATUSES:
-                    self.overload_cooldowns[key] = max(
-                        self.overload_cooldowns.get(key, 0),
-                        self.clock() + overload_cooldown(response),
+                    self.cool(
+                        key, overload_cooldown(response), "overload cooldown", False
                     )
                 if response.status_code == 429:
                     attempt["reason"] = (
@@ -1188,8 +1194,11 @@ class Gateway:
                 if response.status_code == 410:
                     self.store.retire_model(*key)
                 if response.status_code in MODEL_UNAVAILABLE_STATUSES:
-                    self.unavailable_cooldowns[key] = (
-                        self.clock() + MODEL_UNAVAILABLE_COOLDOWN_SECONDS
+                    self.cool(
+                        key,
+                        MODEL_UNAVAILABLE_COOLDOWN_SECONDS,
+                        "model unavailable cooldown",
+                        False,
                     )
                     attempt["reason"] = (
                         f"upstream model unavailable (HTTP {response.status_code})"
@@ -1209,12 +1218,18 @@ class Gateway:
                     attempt["cost_usd"] = 0.0
                     attempt["refused_before_usage"] = True
                     attempt["reason"] = refusal
-                    self.paid_refusal_cooldowns[key] = (
-                        self.clock() + KEY_LIMIT_COOLDOWN_SECONDS
+                    self.cool(
+                        key,
+                        KEY_LIMIT_COOLDOWN_SECONDS,
+                        "paid attempt refused at $0 cap",
+                        False,
                     )
                     if routed:
-                        self.unavailable_cooldowns[key] = (
-                            self.clock() + MODEL_UNAVAILABLE_COOLDOWN_SECONDS
+                        self.cool(
+                            key,
+                            MODEL_UNAVAILABLE_COOLDOWN_SECONDS,
+                            "model unavailable cooldown",
+                            False,
                         )
                         if self._has_next_catalog_model(
                             provider, ranked, trace, hallucinated
@@ -1250,8 +1265,11 @@ class Gateway:
                     if routed:
                         attempt["reason"] = f"upstream HTTP {response.status_code}"
                         if response.status_code in MODEL_REFUSAL_STATUSES:
-                            self.unavailable_cooldowns[key] = (
-                                self.clock() + MODEL_UNAVAILABLE_COOLDOWN_SECONDS
+                            self.cool(
+                                key,
+                                MODEL_UNAVAILABLE_COOLDOWN_SECONDS,
+                                "model unavailable cooldown",
+                                False,
                             )
                             if self._has_next_catalog_model(
                                 provider, ranked, trace, hallucinated
@@ -1379,7 +1397,7 @@ class Gateway:
                     else "upstream connection error"
                 )
                 if model["free"]:
-                    self.transport_cooldowns[key] = self.clock() + 300
+                    self.cool(key, 300, "transport failure cooldown", True)
             finally:
                 if attempt["http_status"] != 429:
                     hard_failure = True

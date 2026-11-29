@@ -115,7 +115,7 @@ def test_free_transport_failure_cools_down_then_recovers(
                 assert skipped["called"] is False
                 assert skipped["reason"] == "transport failure cooldown"
             else:
-                assert gateway.transport_cooldowns == {}
+                assert gateway.cooldowns == {}
             clock[0] += recovery_elapsed
             _, status, headers = await gateway.complete(REQUEST)
             assert status == 200 and headers["X-Provider-Used"] == "p0"
@@ -267,10 +267,10 @@ def reset_header_scenario(store, monkeypatch, provider_ids):
     return asyncio.run(scenario()), calls
 
 
-def test_openrouter_header_only_429_cools_down_until_reset(store, monkeypatch):
+def test_openrouter_header_only_429_cools_down_capped_short(store, monkeypatch):
     traces, calls = reset_header_scenario(store, monkeypatch, ["openrouter", "p1"])
     assert calls == ["openrouter.test", "p1.test", "p1.test"]
-    assert traces[0]["attempts"][0]["reason"] == "upstream HTTP 429; cooldown 1000s"
+    assert traces[0]["attempts"][0]["reason"] == "upstream HTTP 429; cooldown 300s"
     assert traces[1]["attempts"][0]["called"] is False
 
 
@@ -285,6 +285,6 @@ def test_openrouter_reset_header_is_capped_and_ignores_bad_values():
         response = httpx.Response(429, headers={"X-RateLimit-Reset": value})
         return upstream_cooldown(response, {}, openrouter=True)
 
-    assert cooldown("99999999999999") == 86400
+    assert cooldown("99999999999999") == 300
     assert cooldown("junk") == 60
     assert cooldown("0") == 60

@@ -945,14 +945,7 @@ def test_groq_tool_hallucination_moves_to_next_groq_model(store, monkeypatch):
     assert failed["response"] == HALLUCINATED_TOOL and failed["cost_usd"] == 0.0
     assert succeeded["model"] == "beta" and succeeded["reason"] == "success"
     assert headers["X-Provider-Used"] == "groq"
-    assert not any(
-        [
-            gateway.cooldowns,
-            gateway.overload_cooldowns,
-            gateway.unavailable_cooldowns,
-            gateway.transport_cooldowns,
-        ]
-    )
+    assert gateway.cooldowns == {}
 
 
 def test_groq_tool_hallucination_list_wrapped_body_is_classified_the_same(
@@ -982,14 +975,7 @@ def test_groq_tool_hallucination_list_wrapped_body_is_classified_the_same(
     assert failed["model"] == "alpha" and failed["reason"] == HALLUCINATION_REASON
     assert failed["response"] == HALLUCINATED_TOOL
     assert succeeded["model"] == "beta" and succeeded["reason"] == "success"
-    assert not any(
-        [
-            gateway.cooldowns,
-            gateway.overload_cooldowns,
-            gateway.unavailable_cooldowns,
-            gateway.transport_cooldowns,
-        ]
-    )
+    assert gateway.cooldowns == {}
 
 
 def test_groq_tool_hallucination_after_a_blocked_sibling_reaches_third_model(
@@ -1012,7 +998,11 @@ def test_groq_tool_hallucination_after_a_blocked_sibling_reaches_third_model(
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             gateway = Gateway(store, client, configuration)
             blocked_until = float("inf")
-            gateway.overload_cooldowns[("groq", "alpha")] = blocked_until
+            gateway.cooldowns[("groq", "alpha")] = (
+                blocked_until,
+                "overload cooldown",
+                False,
+            )
             result = await gateway.complete({**REQUEST, "model": "route:default"})
             return gateway, blocked_until, result
 
@@ -1025,14 +1015,10 @@ def test_groq_tool_hallucination_after_a_blocked_sibling_reaches_third_model(
         ("beta", HALLUCINATION_REASON),
         ("gamma", "success"),
     ]
-    assert gateway.overload_cooldowns == {("groq", "alpha"): blocked_until}
-    assert not any(
-        [
-            gateway.cooldowns,
-            gateway.unavailable_cooldowns,
-            gateway.transport_cooldowns,
-        ]
-    )
+    assert gateway.cooldowns == {
+        ("groq", "alpha"): (blocked_until, "overload cooldown", False)
+    }
+    assert len(gateway.cooldowns) == 1
 
 
 def test_groq_tool_hallucination_on_only_model_routes_to_next_provider(
