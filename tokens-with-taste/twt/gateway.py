@@ -97,8 +97,10 @@ def blended_price(model):
 
 
 def model_rank(model):
+    # Price only, no static free tier: the catalog normalizes free
+    # models to 0.0 prices, so they lead on merit. Unknown prices sort
+    # last instead of jumping the queue on a free flag.
     return (
-        not model["free"],
         blended_price(model),
         model["input_price"] if model["input_price"] is not None else float("inf"),
         model["id"],
@@ -115,9 +117,11 @@ def overload_cooldown(response):
 
 
 def order_providers(providers, catalog, body, privacy):
-    """Free models first across providers, then paid by blended price, unknown price last.
-    Ties keep configured provider order. Providers skipped without a call (disabled, missing
-    credentials, strict privacy, no eligible model) keep their configured position."""
+    """Cheapest eligible model first by blended price, unknown price last.
+    Free models carry 0.0 prices so they lead on merit, not by static
+    tier. Price ties keep configured provider order. Providers skipped
+    without a call (disabled, missing credentials, strict privacy, no
+    eligible model) keep their configured position."""
 
     def callable_provider(provider):
         return (
@@ -135,11 +139,9 @@ def order_providers(providers, catalog, body, privacy):
 
     def rank(provider):
         best = model_rank(min(eligible_models(catalog, provider, body), key=model_rank))
-        return (
-            (0, 0)
-            if best[0] is False
-            else ((1, best[1]) if best[1] != float("inf") else (2, 0))
-        )
+        # (price, input): ties keep configured provider order via the
+        # stable sort below. Unknown prices are inf, so they sort last.
+        return (best[0], best[1])
 
     ranked = iter(sorted([p for p in providers if callable_provider(p)], key=rank))
     return [next(ranked) if callable_provider(p) else p for p in providers]
