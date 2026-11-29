@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.1](https://github.com/arii/boomtick/compare/cli-v0.25.0...cli-v0.25.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **worktree:** discover default branch instead of hardcoding main ([#1508](https://github.com/arii/boomtick/issues/1508)) ([489e707](https://github.com/arii/boomtick/commit/489e707edf431ada90581e821a717e7917b7459c))
+
 ## [0.25.0](https://github.com/arii/boomtick/compare/cli-v0.24.0...cli-v0.25.0) (2026-11-28)
 
 
