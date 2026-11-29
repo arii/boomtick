@@ -369,6 +369,18 @@ def eligible_models(catalog, provider, body, queue_phase=None):
             and (m["input_price"] > 0 or m["output_price"] > 0)
             and queue_coding_model(m, body)
         ]
+    elif queue_phase == "google":
+        candidates = [
+            m
+            for m in candidates
+            if provider["id"] == "google"
+            and not m["free"]
+            and m["tools"]
+            and m.get("input_price") is not None
+            and m.get("output_price") is not None
+            and (m["input_price"] > 0 or m["output_price"] > 0)
+            and queue_coding_model(m, body)
+        ]
     elif strong_route and provider["id"] != "ollama":
         candidates = [m for m in candidates if not m.get("free")]
     elif default_route and not strong_route and provider.get("free_only"):
@@ -940,8 +952,8 @@ class Gateway:
             catalog = [m for m in self.store.models() if m["provider"] in allowed]
         else:
             catalog = catalog_models(self.store, self.providers)
-        if queue_phase == "nebius":
-            route_providers = [p for p in route_providers if p["id"] == "nebius"]
+        if queue_phase in ("google", "nebius"):
+            route_providers = [p for p in route_providers if p["id"] == queue_phase]
         absent = set()
         routed = trace["route"] in ROUTED_MODELS
         response_payload = None
@@ -1732,16 +1744,16 @@ def create_app(store=None, client=None, configuration=None):
             body["routing_decision"] = request.headers.get("X-Routing-Decision")
         queue_phase = request.headers.get("X-TwT-Queue-Phase")
         if queue_phase is not None and (
-            queue_phase not in ("free", "nebius")
+            queue_phase not in ("free", "google", "nebius")
             or body.get("model", "default") not in ROUTED_MODELS
             or body.get("provider_models")
             or max_cost is None
             or (queue_phase == "free" and max_cost != 0)
-            or (queue_phase == "nebius" and max_cost <= 0)
+            or (queue_phase in ("google", "nebius") and max_cost <= 0)
         ):
             return error_response(
                 "X-TwT-Queue-Phase needs an unpinned route and a matching cost ceiling "
-                "(free: $0, nebius: positive)",
+                "(free: $0, google/nebius: positive)",
                 400,
             )
         payload, status, response_headers = await gateway.complete(
