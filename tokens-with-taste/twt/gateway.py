@@ -308,11 +308,14 @@ def eligible_models(catalog, provider, body):
             for m in candidates
             if requested in (m["id"], f"{provider['id']}/{m['id']}")
         ]
-    # Strong is a paid tier: the free-only filter is default-route
-    # behaviour. A strong candidate is any eligible catalog model
-    # for the provider, paid or free; free providers stay
-    # first-class candidates and paid candidates are ordered
-    # by catalog rank.
+    # Strong is a paid tier: free catalog models are excluded so a
+    # weak free fallback (granite-micro, flash-lite) can't burn a
+    # coder budget without completing the work (#1495). The
+    # explicitly configured local model is exempt: Ollama has no
+    # catalog row, costs nothing to run, and is only ever present
+    # through operator configuration.
+    if strong_route and provider["id"] != "ollama":
+        candidates = [m for m in candidates if not m.get("free")]
     if default_route and not strong_route and provider.get("free_only"):
         candidates = [m for m in candidates if m["free"]]
     if body.get("tools"):
@@ -885,8 +888,9 @@ class Gateway:
                 return trace["response"], 500, trace_headers(trace)
         ordered = order_providers(route_providers, catalog, body, privacy)
         if body.get("model") == "route:strong":
-            # Strong order is the configured provider order:
-            # Google first, Nebius last, free providers first-class.
+            # Strong order is the configured provider order; the
+            # explicitly configured local model leads the waterfall.
+            # Paid candidates only (#1495 excludes free fallbacks).
             config_order = [p["id"] for p in route_providers]
             rank = {pid: idx for idx, pid in enumerate(config_order)}
             ordered.sort(key=lambda provider: rank.get(provider["id"], len(rank)))
