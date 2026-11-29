@@ -828,31 +828,10 @@ class Gateway:
             )
             self.store.save_trace(trace)
             return trace["response"], 400, trace_headers(trace)
-        efforts = body.get("provider_reasoning_effort", {})
-        if (
-            not isinstance(efforts, dict)
-            or any(
-                key not in {p["id"] for p in self.providers}
-                or value not in ("low", "high", "max")
-                for key, value in efforts.items()
-            )
-            or (
-                efforts
-                and body.get("model", "default") not in ("default", "route:default")
-            )
-        ):
-            trace.update(
-                http_status=400,
-                cost_usd=0,
-                cost_complete=True,
-                response={
-                    "error": {
-                        "message": "provider_reasoning_effort must map configured providers to low/high/max on the default route"
-                    }
-                },
-            )
-            self.store.save_trace(trace)
-            return trace["response"], 400, trace_headers(trace)
+        # provider_reasoning_effort is not supported: callers set a
+        # single top-level reasoning_effort when the provider needs
+        # one. The field is stripped from upstream payloads below
+        # alongside provider_models so routing-only keys never leak.
         route_providers = self.providers
         if body.get("model") == "route:strong":
             # route:strong candidates come from the synced catalog, not
@@ -1086,8 +1065,6 @@ class Gateway:
                 attempt["request"]["messages"] = google_history
             attempt["request"].pop("provider_models", None)
             attempt["request"].pop("provider_reasoning_effort", None)
-            if provider["id"] in efforts:
-                attempt["request"]["reasoning_effort"] = efforts[provider["id"]]
             if provider["id"] == "cloudflare":
                 attempt["request"]["messages"], dropped = cloudflare_messages(
                     attempt["request"].get("messages")
