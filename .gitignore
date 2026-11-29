@@ -219,3 +219,8 @@ cli/dev_tools/cli-commands-schema.json
 
 # Agent plan artifacts
 .agents/plans/
+
+# Machine-generated tool state: never commit.
+.agent_tool_receipt.json
+.agent_tool_telemetry.jsonl
+.agents/workflows/ai-slop-audit-????????-??????.md
