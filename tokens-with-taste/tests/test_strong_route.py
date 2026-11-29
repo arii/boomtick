@@ -71,9 +71,9 @@ def test_strong_local_free_nebius_order_and_receipt(store, monkeypatch):
 def test_strong_uses_catalog_models_not_a_named_selection():
     provider = {"id": "nvidia", "strict": True, "trains_on_free_tier": False}
     models = [
-        strong_row("nvidia", "model-a", True),
-        strong_row("nvidia", "model-b", True),
-        {**strong_row("nvidia", "model-c", True), "chat": False},
+        strong_row("nvidia", "model-a", False),
+        strong_row("nvidia", "model-b", False),
+        {**strong_row("nvidia", "model-c", False), "chat": False},
     ]
     assert eligible_models(models, provider, {"model": "route:strong"}) == models[:2]
     assert eligible_models(models, provider, {"model": "route:default"}) == models[:2]
@@ -227,8 +227,6 @@ def test_strong_route_http_order_models_and_receipt(store, monkeypatch):
     assert response.status_code == 200
     assert [model for _, model in sent] == [
         "local-strong",
-        "google-strong",
-        "groq-strong",
         "nebius-strong",
     ]
     assert len(receipts) == 1
@@ -240,7 +238,7 @@ def test_strong_route_http_order_models_and_receipt(store, monkeypatch):
     assert receipt["cost_complete"]
     assert receipt["http_status"] == 200
     assert receipt["billing_status"] == "complete"
-    # The three failed attempts reported no usage, so totals stay unknown.
+    # The failed attempt reported no usage, so totals stay unknown.
     assert (receipt["known_prompt_tokens"], receipt["known_completion_tokens"]) == (
         100,
         200,
@@ -250,8 +248,6 @@ def test_strong_route_http_order_models_and_receipt(store, monkeypatch):
     trace = store.trace(receipt["trace_id"])
     assert [(a["provider"], a["model"]) for a in trace["attempts"] if a["called"]] == [
         ("ollama", "local-strong"),
-        ("google", "google-strong"),
-        ("groq", "groq-strong"),
         ("nebius", "nebius-strong"),
     ]
 
@@ -313,7 +309,7 @@ def test_strong_attempt_bound_per_provider(store, monkeypatch):
     config = setup(store, monkeypatch, 2, provider_ids=("google", "nebius"))
     store.replace_models(
         "google",
-        [strong_row("google", f"model-{index}", True) for index in range(7)],
+        [strong_row("google", f"model-{index}", False) for index in range(7)],
     )
     store.replace_models("nebius", [strong_row("nebius", "nebius-strong", False)])
     sent = []
@@ -374,39 +370,29 @@ def mixed_strong_config(store, monkeypatch):
     return config
 
 
-def test_strong_route_replays_free_rate_limit_when_local_unavailable(
-    store, monkeypatch
-):
+def test_strong_route_skips_free_models_without_dispatch(store, monkeypatch):
+    # #1495: free fallbacks burn coder budgets without completing work.
+    # Strong tries paid candidates only, then fails fast.
     config = mixed_strong_config(store, monkeypatch)
-    clock = [100.0]
-    sleeps = []
+    monkeypatch.delenv("TWT_OLLAMA_STRONG_MODEL", raising=False)
     sent = []
 
-    async def sleep(delay):
-        sleeps.append(delay)
-        clock[0] += delay
-
     def handler(request):
-        if request.url.path == "/api/status":
-            raise httpx.ConnectError("ollama down", request=request)
         model = json.loads(request.content)["model"]
         sent.append(model)
-        if model == "nvidia-strong" and sent.count(model) == 2:
-            return httpx.Response(200, json=reply())
-        return httpx.Response(429, headers={"Retry-After": "1"}, json={})
+        return httpx.Response(500, json={"error": "fixture unavailable"})
 
-    async def scenario():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            gateway = Gateway(
-                store, client, config, clock=lambda: clock[0], sleep=sleep
-            )
-            return await gateway.complete(STRONG_REQUEST)
-
-    _, status, headers = asyncio.run(scenario())
-    assert status == 200
-    assert headers["X-Provider-Used"] == "nvidia"
-    assert sent.count("nvidia-strong") == 2
-    assert sleeps == [1]
+    _, status, _ = run(
+        store,
+        config,
+        handler,
+        body={
+            "model": "route:strong",
+            "messages": [{"role": "user", "content": "hello"}],
+        },
+    )
+    assert status != 200
+    assert sent == ["nebius-strong"]
 
 
 def test_strong_route_falls_through_to_nebius_when_local_unavailable(

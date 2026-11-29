@@ -342,14 +342,16 @@ catalog current. Ollama must have cloud disabled. Do not combine this
 mixed-profile service with "TWT_OLLAMA_MODEL", which deliberately keeps the
 entire service local-only.
 
-The strong profile tries local first, then providers in their configured
-order, Google first and Nebius last, with free providers as first-class
-candidates alongside the paid ones. A candidate that refuses, times out, or
-is not eligible is marked unavailable and the cascade moves to the next
-catalog candidate, bounded per provider; a tier reports exhausted only after
-the candidates that can actually serve have failed. Existing privacy,
-capabilities, cooldowns, daily budget and trace/receipt accounting stay in
-place.
+The strong profile tries the explicitly configured local model first,
+then paid catalog models in configured provider order; free catalog
+models are excluded so a weak free fallback can't burn a caller
+budget without completing the work. A candidate that refuses, times
+out, or is not eligible is marked unavailable and the cascade moves
+to the next catalog candidate, bounded per provider; a tier reports
+exhausted only after the candidates that can actually serve have
+failed, and fails fast instead of falling back to free models.
+Existing privacy, capabilities, cooldowns, daily budget and
+trace/receipt accounting stay in place.
 
 Remote-server integration example, set in that repository's coder configuration
 (see its `docs/twt-queue.md`): `CODER_STRONG_MODEL=route:strong`.
