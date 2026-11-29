@@ -86,6 +86,14 @@ MODEL_REFUSAL_STATUSES = (403,) + MODEL_UNAVAILABLE_STATUSES
 # same provider, bounded so one request cannot walk a whole
 # catalog (hundreds of rows) when the provider refuses every model.
 STRONG_CANDIDATE_ATTEMPTS_PER_PROVIDER = 5
+QUEUE_ROUTE_FEATURE = "queue_routing_phases"
+ROUTED_MODELS = ("default", "route:default", "route:strong")
+_PARAM_SIZE = re.compile(
+    r"(?<![a-z0-9])(?:(\d+(?:\.\d+)?)b|(\d{2,3})m)(?![a-z0-9])", re.IGNORECASE
+)
+_SMALL_TIER = re.compile(
+    r"(?<![a-z0-9])(?:micro|tiny|mini|small|lite|nano)(?![a-z0-9])", re.IGNORECASE
+)
 GOOGLE_SIGNATURE_CACHE_SIZE = 1024
 # Blended USD per token used only to order paid models: input-heavy agent traffic.
 BLENDED_INPUT_WEIGHT = 0.8
@@ -121,7 +129,7 @@ def overload_cooldown(response):
     )
 
 
-def order_providers(providers, catalog, body, privacy):
+def order_providers(providers, catalog, body, privacy, queue_phase=None):
     """Cheapest eligible model first by blended price, unknown price last.
     Free models carry 0.0 prices so they lead on merit, not by static
     tier. Price ties keep configured provider order. Providers skipped
@@ -130,7 +138,7 @@ def order_providers(providers, catalog, body, privacy):
 
     def callable_provider(provider):
         return (
-            bool(eligible_models(catalog, provider, body))
+            bool(eligible_models(catalog, provider, body, queue_phase))
             and provider["id"] not in disabled_providers()
             and not missing(provider)
             and not (
@@ -143,7 +151,9 @@ def order_providers(providers, catalog, body, privacy):
         )
 
     def rank(provider):
-        best = model_rank(min(eligible_models(catalog, provider, body), key=model_rank))
+        best = model_rank(
+            min(eligible_models(catalog, provider, body, queue_phase), key=model_rank)
+        )
         # (price, input): ties keep configured provider order via the
         # stable sort below. Unknown prices are inf, so they sort last.
         return (best[0], best[1])
@@ -282,7 +292,27 @@ def nebius_length_retry(request, model, prompt_tokens):
     return {key: new for key in limits} if new > old else None
 
 
-def eligible_models(catalog, provider, body):
+def queue_coding_model(model, body):
+    model_id = model["id"].lower()
+    if model_id in {"auto", "free"} or model_id.endswith(("/auto", "/free")):
+        return False
+    sizes = [
+        float(b) if b else float(m) / 1000 for b, m in _PARAM_SIZE.findall(model_id)
+    ]
+    if (sizes and max(sizes) < 14) or _SMALL_TIER.search(model_id):
+        return False
+    output = model.get("max_output_tokens")
+    requested = [
+        n
+        for key in ("max_completion_tokens", "max_tokens")
+        if type(n := body.get(key)) is int
+    ]
+    return (model.get("context_length") or 0) >= 32768 and (
+        output is None or output >= max([8192, *requested])
+    )
+
+
+def eligible_models(catalog, provider, body, queue_phase=None):
     candidates = [m for m in catalog if m["provider"] == provider["id"] and m["chat"]]
     requested = body.get("model", "default")
     strong_route = requested == "route:strong"
@@ -314,9 +344,34 @@ def eligible_models(catalog, provider, body):
     # explicitly configured local model is exempt: Ollama has no
     # catalog row, costs nothing to run, and is only ever present
     # through operator configuration.
-    if strong_route and provider["id"] != "ollama":
+    if queue_phase == "free":
+        candidates = [
+            # Some catalog entries have explicit $0 pricing but free=false.
+            {**m, "free": True}
+            for m in candidates
+            if provider["id"] != "nebius"
+            and m.get("input_price") == m.get("output_price") == 0
+            and (
+                not body.get("tools")
+                or provider["id"] == "ollama"
+                or queue_coding_model(m, body)
+            )
+        ]
+    elif queue_phase == "nebius":
+        candidates = [
+            m
+            for m in candidates
+            if provider["id"] == "nebius"
+            and not m["free"]
+            and m["tools"]
+            and m.get("input_price") is not None
+            and m.get("output_price") is not None
+            and (m["input_price"] > 0 or m["output_price"] > 0)
+            and queue_coding_model(m, body)
+        ]
+    elif strong_route and provider["id"] != "ollama":
         candidates = [m for m in candidates if not m.get("free")]
-    if default_route and not strong_route and provider.get("free_only"):
+    elif default_route and not strong_route and provider.get("free_only"):
         candidates = [m for m in candidates if m["free"]]
     if body.get("tools"):
         candidates = [m for m in candidates if m["tools"]]
@@ -766,6 +821,7 @@ class Gateway:
         trace_id=None,
         disconnected=None,
         max_cost=None,
+        queue_phase=None,
     ):
         trace_id = trace_id or str(uuid.uuid4())
         if not self.store.reserve_trace(trace_id):
@@ -777,7 +833,14 @@ class Gateway:
         dispatch = {"started": False}
         try:
             return await self._complete(
-                body, privacy, session, trace_id, disconnected, dispatch, max_cost
+                body,
+                privacy,
+                session,
+                trace_id,
+                disconnected,
+                dispatch,
+                max_cost,
+                queue_phase,
             )
         except BaseException:
             if not dispatch["started"]:
@@ -785,7 +848,15 @@ class Gateway:
             raise
 
     async def _complete(
-        self, body, privacy, session, trace_id, disconnected, dispatch, max_cost=None
+        self,
+        body,
+        privacy,
+        session,
+        trace_id,
+        disconnected,
+        dispatch,
+        max_cost,
+        queue_phase,
     ):
         started = self.clock()
         original_body = dict(body)
@@ -814,6 +885,8 @@ class Gateway:
             "request": original_body,
             "response": None,
         }
+        if queue_phase is not None:
+            trace["queue_phase"] = queue_phase
         selections = body.get("provider_models", {})
         if (
             not isinstance(selections, dict)
@@ -867,8 +940,10 @@ class Gateway:
             catalog = [m for m in self.store.models() if m["provider"] in allowed]
         else:
             catalog = catalog_models(self.store, self.providers)
+        if queue_phase == "nebius":
+            route_providers = [p for p in route_providers if p["id"] == "nebius"]
         absent = set()
-        routed = trace["route"] in ("default", "route:default", "route:strong")
+        routed = trace["route"] in ROUTED_MODELS
         response_payload = None
         context = None
         budget = os.environ.get("TWT_DAILY_BUDGET_USD")
@@ -886,7 +961,7 @@ class Gateway:
                 trace["http_status"] = 500
                 self.store.save_trace(trace)
                 return trace["response"], 500, trace_headers(trace)
-        ordered = order_providers(route_providers, catalog, body, privacy)
+        ordered = order_providers(route_providers, catalog, body, privacy, queue_phase)
         if body.get("model") == "route:strong":
             # Strong order is the configured provider order; the
             # explicitly configured local model leads the waterfall.
@@ -905,10 +980,17 @@ class Gateway:
         replayed = False
         waited = 0
         length_retry = None
+        queue_attempted = defaultdict(set)
         while (
             length_retry
             or pending
-            or (routed and rate_deadlines and not hard_failure and not replayed)
+            or (
+                routed
+                and not queue_phase
+                and rate_deadlines
+                and not hard_failure
+                and not replayed
+            )
         ):
             if trace["trace_id"] in self.cancelled or (
                 disconnected and await disconnected()
@@ -968,7 +1050,7 @@ class Gateway:
             ):
                 attempt["reason"] = "strict privacy excluded"
                 continue
-            candidates = eligible_models(catalog, provider, body)
+            candidates = eligible_models(catalog, provider, body, queue_phase)
             if retrying_length:
                 candidates = [m for m in candidates if m["id"] == retry_model]
             if not candidates:
@@ -1001,19 +1083,36 @@ class Gateway:
                     )
                     # The probe sends no request, so this is a skip like a missing credential.
                     continue
+            attempted = queue_attempted[provider["id"]]
             blocked = []
             model = None
             for candidate in ranked:
-                if (provider["id"], candidate["id"]) in hallucinated:
+                if (
+                    candidate["id"] in attempted
+                    or (provider["id"], candidate["id"]) in hallucinated
+                ):
                     continue
                 block = self.model_block(provider, candidate, size)
+                if (
+                    queue_phase
+                    and candidate.get("context_length")
+                    and size > candidate["context_length"]
+                ):
+                    block = (
+                        f"request too large: ~{size} tokens exceeds model context",
+                        False,
+                    )
                 if block is None:
                     model = candidate
                     break
                 blocked.append((candidate, block))
             if model is None:
                 if not blocked:
-                    attempt["reason"] = "every model called a tool not in request.tools"
+                    attempt["reason"] = (
+                        "no untried eligible queue model"
+                        if queue_phase
+                        else "every model called a tool not in request.tools"
+                    )
                 elif len(blocked) == 1:
                     attempt["reason"] = blocked[0][1][0]
                 else:
@@ -1027,11 +1126,19 @@ class Gateway:
                 continue
             attempt["model"] = model["id"]
             key = (provider["id"], model["id"])
+            if queue_phase:
+                # Queue phases advance by candidate, regardless of how the last
+                # attempt failed. All attempts still share one request ceiling.
+                attempted.add(model["id"])
+                if len(attempted) < STRONG_CANDIDATE_ATTEMPTS_PER_PROVIDER and any(
+                    candidate["id"] not in attempted for candidate in ranked
+                ):
+                    pending.appendleft(provider)
             reason, delay, reservation = await self.reserve(
                 model,
                 key,
                 budget,
-                self.free_wait_seconds - waited,
+                0 if queue_phase else self.free_wait_seconds - waited,
                 defer_retry_after=routed,
                 retry_cost=retry_cost,
             )
@@ -1207,8 +1314,12 @@ class Gateway:
                     attempt["reason"] = (
                         f"upstream model unavailable (HTTP {response.status_code})"
                     )
-                    if routed and self._has_next_catalog_model(
-                        provider, ranked, trace, hallucinated
+                    if (
+                        routed
+                        and not queue_phase
+                        and self._has_next_catalog_model(
+                            provider, ranked, trace, hallucinated
+                        )
                     ):
                         pending.appendleft(provider)
                     continue
@@ -1235,7 +1346,7 @@ class Gateway:
                             "model unavailable cooldown",
                             False,
                         )
-                        if self._has_next_catalog_model(
+                        if not queue_phase and self._has_next_catalog_model(
                             provider, ranked, trace, hallucinated
                         ):
                             pending.appendleft(provider)
@@ -1260,7 +1371,7 @@ class Gateway:
                     attempt["reason"] = (
                         "upstream Groq HTTP 400: model called a tool not in request.tools"
                     )
-                    if any(
+                    if not queue_phase and any(
                         (provider["id"], m["id"]) not in hallucinated for m in ranked
                     ):
                         pending.appendleft(provider)
@@ -1275,7 +1386,7 @@ class Gateway:
                                 "model unavailable cooldown",
                                 False,
                             )
-                            if self._has_next_catalog_model(
+                            if not queue_phase and self._has_next_catalog_model(
                                 provider, ranked, trace, hallucinated
                             ):
                                 pending.appendleft(provider)
@@ -1328,6 +1439,7 @@ class Gateway:
                         )
                     if (
                         provider["id"] == "nebius"
+                        and not queue_phase
                         and not retrying_length
                         and response.status_code == 200
                         and all(
@@ -1370,7 +1482,7 @@ class Gateway:
                     attempt["reason"] = (
                         "upstream HTTP 200: model called a tool not in request.tools"
                     )
-                    if any(
+                    if not queue_phase and any(
                         (provider["id"], m["id"]) not in hallucinated for m in ranked
                     ):
                         pending.appendleft(provider)
@@ -1537,7 +1649,7 @@ def create_app(store=None, client=None, configuration=None):
         return {
             "object": "list",
             # Clients that need a hard spend bound check this before sending X-Max-Cost-Usd.
-            "features": ["request_cost_ceiling", "task_routing"],
+            "features": ["request_cost_ceiling", "task_routing", QUEUE_ROUTE_FEATURE],
             "data": [
                 {
                     "id": f"{m['provider']}/{m['id']}",
@@ -1618,6 +1730,20 @@ def create_app(store=None, client=None, configuration=None):
                 )
         if "routing_decision" not in body and request.headers.get("X-Routing-Decision"):
             body["routing_decision"] = request.headers.get("X-Routing-Decision")
+        queue_phase = request.headers.get("X-TwT-Queue-Phase")
+        if queue_phase is not None and (
+            queue_phase not in ("free", "nebius")
+            or body.get("model", "default") not in ROUTED_MODELS
+            or body.get("provider_models")
+            or max_cost is None
+            or (queue_phase == "free" and max_cost != 0)
+            or (queue_phase == "nebius" and max_cost <= 0)
+        ):
+            return error_response(
+                "X-TwT-Queue-Phase needs an unpinned route and a matching cost ceiling "
+                "(free: $0, nebius: positive)",
+                400,
+            )
         payload, status, response_headers = await gateway.complete(
             body,
             privacy,
@@ -1625,6 +1751,7 @@ def create_app(store=None, client=None, configuration=None):
             trace_id,
             request.is_disconnected,
             max_cost,
+            queue_phase,
         )
         return JSONResponse(payload, status_code=status, headers=response_headers)
 
