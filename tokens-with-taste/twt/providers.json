@@ -10,7 +10,7 @@
       "strict": false,
       "trains_on_free_tier": true,
       "models": {
-        "gemini-3.1-flash-lite": {
+        "gemini-3.5-flash-lite": {
           "free": true
         },
         "gemini-3.7-flash": {
