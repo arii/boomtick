@@ -382,7 +382,19 @@ def eligible_models(catalog, provider, body, queue_phase=None):
             and queue_coding_model(m, body)
         ]
     elif strong_route and provider["id"] != "ollama":
-        candidates = [m for m in candidates if not m.get("free")]
+        # Strong is the paid tier: exclude $0-priced models even when they
+        # are not flagged free. They sort first on price, 200 with unusable
+        # output, and starve paid models that could complete the work.
+        # (Unknown prices are refused at reserve under a ceiling anyway.)
+        candidates = [
+            m
+            for m in candidates
+            if not m.get("free")
+            and (
+                (m.get("input_price") or 0) > 0
+                or (m.get("output_price") or 0) > 0
+            )
+        ]
     elif default_route and not strong_route and provider.get("free_only"):
         candidates = [m for m in candidates if m["free"]]
     if body.get("tools"):
