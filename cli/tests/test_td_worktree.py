@@ -135,6 +135,7 @@ def test_create_for_issue_provisions_branch(origin_repo):
     assert out.stdout.strip() == "agent/issue-42"
     assert status["base_sha"]
     assert "linked_deps" in status
+    assert wt.create_for_issue(str(origin_repo), 42)["path"] == status["path"]
 
 
 @pytest.fixture()
@@ -181,9 +182,6 @@ def test_create_for_issue_uses_discovered_default_branch(leader_repo):
 def test_create_for_issue_rejects_bad_id(origin_repo):
     with pytest.raises(wt.WorktreeError, match="Invalid issue id"):
         wt.create_for_issue(str(origin_repo), "nope")
-    with pytest.raises(wt.WorktreeError, match="already exists"):
-        wt.create_for_issue(str(origin_repo), 7)
-        wt.create_for_issue(str(origin_repo), 7)
 
 
 def test_link_warm_deps_symlinks_missing_only(tmp_path):

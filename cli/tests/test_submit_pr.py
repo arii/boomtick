@@ -49,7 +49,7 @@ def linked_worktree(worktree, tmp_path):
 
 def _router(mapping):
     def run(args, cwd):
-        key = tuple(args[:2])
+        key = tuple(args[:3] if args[:2] == ["gh", "pr"] else args[:2])
         if key not in mapping:
             raise AssertionError(f"unexpected command: {args}")
         code, out, err = mapping[key]
@@ -61,7 +61,8 @@ def _router(mapping):
 def _ok_push_pr(url="https://github.com/o/r/pull/7\n"):
     return {
         ("git", "push"): (0, "", ""),
-        ("gh", "pr"): (0, url, ""),
+        ("gh", "pr", "list"): (0, "[]", ""),
+        ("gh", "pr", "create"): (0, url, ""),
     }
 
 
@@ -232,7 +233,8 @@ def test_submit_compares_commits_to_origin_main(linked_worktree, local_main):
     assert res["status"] == "submitted"
     assert res["files"] == ["mcp/login.ts"]
     assert res["commit"] is None
-    push, create = pr_calls
+    lookup, push, create = pr_calls
+    assert lookup[:5] == ["gh", "pr", "list", "--head", "agent/issue-1458"]
     assert push == ["git", "push", "origin", "agent/issue-1458"]
     assert create[:7] == [
         "gh",
@@ -308,6 +310,8 @@ def test_push_failure_surfaces(worktree):
     real_run = sp._run
 
     def router(args, cwd):
+        if args[:3] == ["gh", "pr", "list"]:
+            return _router(_ok_push_pr())(args, cwd)
         if args[:2] == ["git", "push"]:
             return subprocess.CompletedProcess(args, 1, "", "denied")
         return real_run(args, cwd)
