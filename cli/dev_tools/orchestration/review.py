@@ -491,7 +491,7 @@ class ReviewMixin(OrchestratorBase):
         from dev_tools.services.ast_audit import ASTAuditor
 
         ast_auditor = ASTAuditor()
-        ast_violations = {}
+        ast_violations: Dict[str, List[Dict[str, Any]]] = {}
         if targets:
             for target_path in targets:
                 if os.path.isfile(target_path):

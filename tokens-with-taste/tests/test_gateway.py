@@ -652,9 +652,9 @@ def test_empty_message_truncated_by_length_names_the_token_budget(store, monkeyp
     [
         (3740, 262144, 262144, "5", "length", 16384, True),
         (6863, 262144, 262144, "5", "length", 16384, False),
-        (6863, 16863, 12000, "5", "length", 10000, True),
+        (22768, 32768, 12000, "5", "length", 10000, True),
         (3740, 262144, 10000, "5", "length", 10000, True),
-        (6863, 15055, 262144, "5", "length", None, False),
+        (24576, 32768, 262144, "5", "length", None, False),
         (3740, 262144, 262144, "0.005", "length", None, False),
         (3740, 262144, 262144, "5", "stop", None, False),
     ],
