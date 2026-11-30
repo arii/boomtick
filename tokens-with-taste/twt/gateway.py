@@ -1485,6 +1485,18 @@ class Gateway:
                 ):
                     attempt["reason"] = "invalid upstream chat response"
                     continue
+                # Strip thought-block leaks from the live payload before
+                # judging it: Gemma-style models emit literal
+                # <thought>...</thought> text with no tool calls, which is
+                # unusable to a coding agent. Stripped thought-only turns
+                # fall into the empty branch below and advance.
+                for choice in payload["choices"]:
+                    message = choice.get("message")
+                    if not isinstance(message, dict):
+                        continue
+                    cleaned = strip_leaked_thoughts(message.get("content"))
+                    if cleaned is not message.get("content"):
+                        choice["message"] = {**message, "content": cleaned}
                 empty = [
                     c
                     for c in payload["choices"]
@@ -1551,6 +1563,14 @@ class Gateway:
                             else:
                                 cost = sum(prior) + attempt["cost_usd"] + bound
                         length_retry = provider, model["id"], limits, cost
+                    elif (
+                        routed
+                        and not queue_phase
+                        and self._has_next_catalog_model(
+                            provider, ranked, trace, hallucinated
+                        )
+                    ):
+                        pending.appendleft(provider)
                     continue
                 if routed and unoffered_tool_names(body, payload):
                     # Same handling as Groq's own 400 for this (#1447), for providers that
