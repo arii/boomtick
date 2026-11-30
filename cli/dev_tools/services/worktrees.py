@@ -283,39 +283,68 @@ def create(root, name=None, base_branch=None):
 
 
 def create_for_issue(root, issue_id):
-    """Provision a warm, dependency-linked worktree for an issue.
-
-    Ensures the default branch is warm (fetch fast-forward +
-    dependency sync), then creates ``.worktrees/issue-<id>`` on branch
-    ``agent/issue-<id>`` from the default branch's origin ref with the
-    root's dependency dirs symlinked in. Returns a status dict.
-    """
+    """Open the issue worktree, creating it from origin only if needed."""
     root = os.path.abspath(root)
     try:
         issue_num = int(str(issue_id))
     except (TypeError, ValueError):
         raise WorktreeError(f"Invalid issue id: {issue_id!r}")
-    base = default_branch(root)
-    remote = f"origin/{base}"
-    _updated, head_sha, main_note = fetch_main(root, base)
-    synced, deps_note = warm_dependencies(root)
     branch = f"agent/issue-{issue_num}"
+    ref = f"refs/heads/{branch}"
     path = os.path.join(worktrees_dir(root), f"issue-{issue_num}")
-    if os.path.exists(path):
-        raise WorktreeError(f"Worktree already exists: {path}")
-    os.makedirs(worktrees_dir(root), exist_ok=True)
-    res = _git(["fetch", "origin", base], root)
-    if res.returncode != 0:
-        raise WorktreeError(f"git fetch {remote} failed: {(res.stderr or '').strip()}")
-    res = _git(["worktree", "add", path, "-b", branch, remote], root)
-    if res.returncode != 0:
-        raise WorktreeError(f"git worktree add failed: {(res.stderr or '').strip()}")
+    listing = _git(["worktree", "list", "--porcelain", "-z"], root)
+    if listing.returncode:
+        raise WorktreeError(f"git worktree list failed: {listing.stderr.strip()}")
+    existing = None
+    for record in listing.stdout.split("\0\0"):
+        fields = record.split("\0")
+        if f"branch {ref}" in fields:
+            existing = fields[0].removeprefix("worktree ")
+            break
+    main_note = "existing issue branch"
+    synced, deps_note = False, "dependency sync skipped for existing work"
+    if existing:
+        if not os.path.isdir(existing):
+            raise WorktreeError(f"Registered issue worktree is missing: {existing}")
+        path = existing
+    else:
+        if os.path.lexists(path):
+            raise WorktreeError(f"Worktree already exists on another branch: {path}")
+        local = _git(["show-ref", "--verify", "--quiet", ref], root)
+        if local.returncode not in (0, 1):
+            raise WorktreeError(f"git show-ref failed: {local.stderr.strip()}")
+        if local.returncode == 0:
+            checkout = [branch]
+        else:
+            remote = _git(["ls-remote", "--exit-code", "origin", ref], root)
+            if remote.returncode not in (0, 2):
+                raise WorktreeError(f"git ls-remote failed: {remote.stderr.strip()}")
+            base = branch if remote.returncode == 0 else default_branch(root)
+            origin_ref = f"refs/remotes/origin/{base}"
+            fetched = _git(
+                ["fetch", "origin", f"+refs/heads/{base}:{origin_ref}"], root
+            )
+            if fetched.returncode:
+                raise WorktreeError(
+                    f"git fetch {base} failed: {fetched.stderr.strip()}"
+                )
+            checkout = ["-b", branch, origin_ref]
+            main_note = f"using origin/{base}"
+            if base != branch:
+                synced, deps_note = warm_dependencies(root)
+        os.makedirs(worktrees_dir(root), exist_ok=True)
+        res = _git(["worktree", "add", path, *checkout], root)
+        if res.returncode:
+            raise WorktreeError(f"git worktree add failed: {res.stderr.strip()}")
+    head = _head_sha(path)
+    if not head or _branch_of(path) != branch:
+        raise WorktreeError(f"Cannot verify issue branch {branch} at {path}")
     linked = link_warm_deps(root, path)
     return {
         "worktreeId": f"issue-{issue_num}",
         "path": path,
         "branch": branch,
-        "base_sha": _head_sha(path) or head_sha,
+        "base_sha": head,
         "deps_synced": synced,
         "deps_note": deps_note,
         "main_note": main_note,

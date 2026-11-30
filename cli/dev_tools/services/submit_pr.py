@@ -113,6 +113,32 @@ def submit(
             )
     elif issue_text:
         scope.update(checked=False, skipped=True)
+    repo_args = ["--repo", repo] if repo else []
+    lookup = _run(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--head",
+            branch,
+            "--state",
+            "open",
+            "--json",
+            "url,isCrossRepository",
+            *repo_args,
+        ],
+        worktree,
+    )
+    if lookup.returncode != 0:
+        raise SubmitError(f"Failed to find PR for {branch}: {lookup.stderr.strip()}")
+    try:
+        urls = [
+            pr["url"] for pr in json.loads(lookup.stdout) if not pr["isCrossRepository"]
+        ]
+    except (ValueError, TypeError, KeyError) as exc:
+        raise SubmitError(f"Invalid PR lookup for {branch}: {exc}") from exc
+    if len(urls) > 1:
+        raise SubmitError(f"Multiple open PRs for {branch}")
     push = _run(["git", "push", "origin", branch], worktree)
     if push.returncode != 0:
         raise SubmitError(
@@ -133,15 +159,18 @@ def submit(
     ]
     if draft:
         args.append("--draft")
-    if repo:
-        args += ["--repo", repo]
-    pr = _run(["gh"] + args, worktree)
-    if pr.returncode != 0:
-        raise SubmitError(
-            f"Failed to open PR: {(pr.stderr or pr.stdout or '').strip()[:300]}"
-        )
-    url = (pr.stdout or "").strip().splitlines()
-    url = url[-1].strip() if url else ""
+    if urls:
+        url = urls[0]
+    else:
+        pr = _run(["gh", *args, *repo_args], worktree)
+        if pr.returncode != 0:
+            raise SubmitError(
+                f"Failed to open PR: {(pr.stderr or pr.stdout or '').strip()[:300]}"
+            )
+        url = pr.stdout.strip().splitlines()
+        url = url[-1].strip() if url else ""
+    if not url:
+        raise SubmitError(f"No PR URL returned for {branch}")
     _record_pr_url(worktree, url)
     return {
         "status": "submitted",
