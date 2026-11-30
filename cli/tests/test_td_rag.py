@@ -38,6 +38,10 @@ def repo(tmp_path):
     (root / "docs" / "guide.md").write_text(
         "# Guide\n\n## Intro\n\nSome intro text here.\n"
     )
+    for path in ("docs/archive/old.md", "proofloop/PLAN.md", "proofloop/TRACKING.md"):
+        archived = root / path
+        archived.parent.mkdir(parents=True, exist_ok=True)
+        archived.write_text("# Stale planning notes\n")
     _git(["add", "-A"], root)
     _git(["commit", "-qm", "init"], root)
     _git(["remote", "add", "origin", str(root)], root)
