@@ -1,4 +1,4 @@
-"""GitHub review, audit-gate, and token commands."""
+"""GitHub review and token commands."""
 
 import os
 import re
@@ -98,20 +98,6 @@ def manage_reviews(ctx, check_responses, cleanup_comments, dry_run, limit):
         limit=limit,
     )
     out(ctx, f"Checked {len(prs)} PRs.", data={"prs": prs})
-
-
-@gh.command()
-@click.pass_context
-def audit_gate(ctx):
-    orch = ctx.obj["ORCHESTRATOR"]
-    try:
-        res = orch.handle_audit_gate()
-        if not res or "status" not in res:
-            err(ctx, "Audit gate returned invalid or empty result.")
-            return
-        _handle_gate(ctx, res, "UI Anti-Pattern Audit")
-    except Exception as e:
-        err(ctx, f"Error processing audit gate: {e}")
 
 
 @gh.command()

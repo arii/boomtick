@@ -33,7 +33,6 @@ function walk(dir, callback) {
 function getInventory() {
   const inventory = {};
   walk(SRC_DIR, (filepath) => {
-    // Audit files based on extensions used in detect-antipatterns.mjs
     if (/\.(tsx?|jsx?|css|scss|yml|md)$/.test(filepath)) {
       try {
         const content = fs.readFileSync(filepath, 'utf8');

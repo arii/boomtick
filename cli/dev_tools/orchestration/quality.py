@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import subprocess
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from dev_tools.ux_report import generate_report
@@ -138,7 +137,7 @@ class QualityMixin(IssueMixin):
             res["files"]["context"] = ctx_path
             res["files"]["review"] = rev_path
         if audit:
-            res["auto_findings"] = self._run_antipattern_audit(ctx_path)
+            res["auto_findings"] = self._scope_findings(ctx_path)
         if submit:
             self.github.submit_pr_review(
                 prNumber,
@@ -313,7 +312,7 @@ class QualityMixin(IssueMixin):
         with open(rev_path, "w", encoding="utf-8") as review_file:
             review_file.write(template)
 
-    def _run_antipattern_audit(self, ctx_path: str) -> List[Dict[str, Any]]:
+    def _scope_findings(self, ctx_path: str) -> List[Dict[str, Any]]:
         if not os.path.exists(ctx_path):
             raise CLIError(f"Context file missing: {ctx_path}")
         with open(ctx_path, "r", encoding="utf-8") as context_file:
@@ -325,59 +324,6 @@ class QualityMixin(IssueMixin):
             auto_findings.append(
                 {"path": "PR SCOPE", "issue": scope_warning, "severity": "major"}
             )
-        files_to_audit = [
-            f
-            for f in changed_files
-            if (f.endswith(".tsx") or f.endswith(".ts")) and os.path.exists(f)
-        ]
-        if files_to_audit:
-            script_path = self._resolve_antipatterns_script()
-            if script_path and os.path.exists(script_path):
-                audit_res = dev_tools.orchestrator.run_command(
-                    ["node", script_path, "--json"] + files_to_audit,
-                    check=False,
-                )
-                output = (
-                    audit_res.stdout
-                    if isinstance(audit_res, subprocess.CompletedProcess)
-                    else str(audit_res)
-                )
-            else:
-                output = ""
-            if output and "{" in output:
-                json_start = output.find("{")
-                json_end = output.rfind("}") + 1
-                try:
-                    audit_data: Any = json.loads(output[json_start:json_end])
-                    # Ensure audit_data is a dictionary, and recursively parse if it's a stringified JSON
-                    if isinstance(audit_data, str):
-                        try:
-                            audit_data = json.loads(audit_data)
-                        except json.JSONDecodeError:
-                            audit_data = {}
-                except json.JSONDecodeError:
-                    audit_data = {}
-
-                if isinstance(audit_data, dict):
-                    violations_map = audit_data.get("violations", {})
-                    if isinstance(violations_map, dict):
-                        for filepath, violations in violations_map.items():
-                            if isinstance(violations, list):
-                                for v in violations:
-                                    if isinstance(v, dict):
-                                        auto_findings.append(
-                                            {
-                                                "path": str(filepath),
-                                                "issue": (
-                                                    f"{v.get('pattern', 'N/A')}: "
-                                                    f"{v.get('message', 'No message')} (value: "
-                                                    f"{v.get('value', 'N/A')})"
-                                                ),
-                                                "severity": str(
-                                                    v.get("severity", "minor")
-                                                ),
-                                            }
-                                        )
         return auto_findings
 
     def handle_comment_command(
@@ -400,116 +346,6 @@ class QualityMixin(IssueMixin):
             "conflict_resolve": results["conflict_resolve"],
             "update_snapshots": results["update_snapshots"],
             "ai_chatops": results["ai_fix"] or results["ai_review"],
-        }
-
-    def handle_audit_gate(self) -> Dict[str, Any]:
-        """Evaluate the audit gate."""
-        script_path = self._resolve_antipatterns_script()
-        if not script_path or not os.path.exists(script_path):
-            return {
-                "current": 0,
-                "baseline": 0,
-                "status": "skipped",
-                "reason": "detect-antipatterns.mjs not found",
-            }
-        current_count = int(
-            dev_tools.orchestrator.run_command(["node", script_path, "--count-only"])
-            or 0
-        )
-        baseline_count = self.resolve_baseline(None, "AUDIT_BASELINE", -1)
-
-        is_shallow = (
-            dev_tools.orchestrator.run_command(
-                ["git", "rev-parse", "--is-shallow-repository"], check=False
-            ).stdout.strip()
-            == "true"
-        )
-
-        if baseline_count == -1 or is_shallow:
-            val = self.get_env_or_gha("AUDIT_BASELINE")
-            if val:
-                return {
-                    "current": current_count,
-                    "baseline": int(val),
-                    "status": "success" if current_count <= int(val) else "error",
-                }
-
-            if is_shallow:
-                # In a shallow clone, git ls-tree/show on base branch will fail or be incomplete.
-                log_warn(
-                    "Shallow repository detected and no AUDIT_BASELINE variable found. Falling back to 0."
-                )
-                return {
-                    "current": current_count,
-                    "baseline": 0,
-                    "status": "success" if current_count <= 0 else "error",
-                }
-
-            baseline_count = 0
-            # Robust base branch discovery: try config, then origin/main, then main
-            base_candidates = [
-                dev_tools.orchestrator.get_config().base_branch,
-                "origin/main",
-                "main",
-            ]
-            base_ref = None
-            for cand in base_candidates:
-                if (
-                    cand
-                    and dev_tools.orchestrator.run_command(
-                        ["git", "rev-parse", "--verify", cand],
-                        check=False,
-                        log_on_error=False,
-                    ).returncode
-                    == 0
-                ):
-                    base_ref = cand
-                    break
-
-            if not base_ref:
-                log_warn(
-                    "Could not determine base branch for audit baseline. Falling back to 0."
-                )
-                return {
-                    "current": current_count,
-                    "baseline": 0,
-                    "status": "success" if current_count <= 0 else "error",
-                }
-
-            base_files = dev_tools.orchestrator.run_command(
-                ["git", "ls-tree", "-r", base_ref, "--name-only"]
-            ).splitlines()
-            # Ensure AUDIT_CHECK_DIRS are handled as a list of prefixes
-            relevant = [
-                mf
-                for mf in base_files
-                if (mf.endswith(".tsx") or mf.endswith(".ts"))
-                and any(
-                    mf == d or mf.startswith(d + "/")
-                    for d in dev_tools.orchestrator.get_config().audit_check_dirs
-                )
-            ]
-            for mf in relevant:
-                res_show = dev_tools.orchestrator.run_command(
-                    ["git", "show", f"{base_ref}:{mf}"], check=False, log_on_error=False
-                )
-                if res_show.returncode == 0:
-                    baseline_count += int(
-                        dev_tools.orchestrator.run_command(
-                            [
-                                "node",
-                                script_path,
-                                "--count-only",
-                                "-",
-                            ],
-                            input_str=res_show.stdout,
-                        )
-                        or 0
-                    )
-        return {
-            "current": current_count,
-            "baseline": baseline_count,
-            "status": "success" if current_count <= baseline_count else "error",
         }
 
     def manage_reviews(

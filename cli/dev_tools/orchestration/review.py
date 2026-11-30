@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 
-import json
 import os
 import re
 import shlex
-import subprocess
 from collections import defaultdict
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -362,9 +360,7 @@ class ReviewMixin(OrchestratorBase):
                     "`paddingY={{ base: "
                     "4, md: "
                     "1.5 }}`). "
-                    "Verify by "
-                    "running `td "
-                    "gh audit-gate`.\n"
+                    "\n"
                 )
 
             feedback += (
@@ -492,39 +488,10 @@ class ReviewMixin(OrchestratorBase):
         self, content: Optional[str] = None, targets: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         """Collect audit tool results for targets."""
-        script_path = self._resolve_antipatterns_script()
-        if script_path and os.path.exists(script_path):
-            cmd = ["node", script_path, "--json"]
-            if targets:
-                cmd.extend(targets)
-            elif content is not None:
-                cmd.append("-")
-            res = dev_tools.orchestrator.run_command(
-                cmd, check=False, input_str=content
-            )
-            try:
-                stdout = (
-                    res.stdout
-                    if isinstance(res, subprocess.CompletedProcess)
-                    else str(res)
-                )
-                node_results = json.loads(stdout)
-            except json.JSONDecodeError:
-                node_results = {"violations": {}, "config": {}}
-        else:
-            node_results = {
-                "violations": {},
-                "config": {},
-                "status": "skipped",
-                "reason": "detect-antipatterns.mjs not found",
-            }
-
-        # Integrate Python ASTAuditor deterministic checks
         from dev_tools.services.ast_audit import ASTAuditor
 
         ast_auditor = ASTAuditor()
-
-        ast_violations = node_results.get("violations", {})
+        ast_violations = {}
         if targets:
             for target_path in targets:
                 if os.path.isfile(target_path):
@@ -588,8 +555,7 @@ class ReviewMixin(OrchestratorBase):
                         }
                     )
 
-        node_results["violations"] = ast_violations
-        return node_results
+        return {"violations": ast_violations}
 
     def extract_code_blocks(self, text: str) -> List[str]:
         """Extract fenced code blocks from text."""

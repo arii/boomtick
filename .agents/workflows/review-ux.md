@@ -26,7 +26,7 @@ playwright-cli install --skills
 1. **Pre-flight validation**:
 
 ```bash
-node scripts/detect-antipatterns.mjs
+python3 .agents/scripts/audit-ai-slop.py
 ```
 
 2. **Start the Application**:
