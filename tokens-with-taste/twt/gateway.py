@@ -1128,11 +1128,19 @@ class Gateway:
             attempted = queue_attempted[provider["id"]]
             blocked = []
             model = None
+            # Prefer models this request has not tried yet, but fall back to
+            # a tried model when nothing untried remains: a single-model
+            # provider must stay retryable after its cooldown lapses
+            # (the rate-limit replay depends on it).
+            untried_exists = any(
+                candidate["id"] not in attempted
+                and (provider["id"], candidate["id"]) not in hallucinated
+                for candidate in ranked
+            )
             for candidate in ranked:
-                if (
-                    candidate["id"] in attempted
-                    or (provider["id"], candidate["id"]) in hallucinated
-                ):
+                if (provider["id"], candidate["id"]) in hallucinated:
+                    continue
+                if candidate["id"] in attempted and untried_exists:
                     continue
                 block = self.model_block(provider, candidate, size)
                 if (
@@ -1168,10 +1176,14 @@ class Gateway:
                 continue
             attempt["model"] = model["id"]
             key = (provider["id"], model["id"])
+            # Track every tried model so a re-queued provider advances to its
+            # next candidate instead of retrying the same one. The replay path
+            # still works: with nothing untried left, selection falls back
+            # to the tried model above.
+            attempted.add(model["id"])
             if queue_phase:
                 # Queue phases advance by candidate, regardless of how the last
                 # attempt failed. All attempts still share one request ceiling.
-                attempted.add(model["id"])
                 if len(attempted) < STRONG_CANDIDATE_ATTEMPTS_PER_PROVIDER and any(
                     candidate["id"] not in attempted for candidate in ranked
                 ):
@@ -1340,6 +1352,14 @@ class Gateway:
                     attempt["reason"] = (
                         f"upstream HTTP 429; cooldown {round(cooldown)}s"
                     )
+                    if (
+                        routed
+                        and not queue_phase
+                        and self._has_next_catalog_model(
+                            provider, ranked, trace, hallucinated
+                        )
+                    ):
+                        pending.appendleft(provider)
                     continue
                 if response.status_code >= 500:
                     attempt["reason"] = f"upstream HTTP {response.status_code}"
