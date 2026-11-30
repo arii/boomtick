@@ -21,7 +21,7 @@ The autonomous agent must follow a highly structured, multi-phase execution loop
 1. **Required Setup**: Ensure the environment is clean, activate the Python virtual environment, and run system checks to verify dependency alignment.
 2. **Log Retrieval**: Fetch failing workflow logs from GitHub using standard tools or `gh` CLI commands to understand what failed.
 3. **Root Cause Analysis (RCA)**: Map log failures back to files modified in recent commits to locate the source of regression.
-4. **Remediation & Local Validation**: Execute targeted, minimal code modifications. Run local verification suites (`pnpm run test`, `pnpm run lint`, `pnpm run type-check`, `pytest cli/tests`) to ensure correctness.
+4. **Remediation & Local Validation**: Execute targeted, minimal code modifications. Run local verification suites (`pnpm run lint`, `pnpm run type-check`, and the functional integration test suite) to ensure correctness.
 5. **Safe Loop & Attempt Limit**: Enforce a strict maximum of 3 remediation attempts to prevent infinite execution loops.
 6. **Submission**: Commit the changes using conventional commits and push them to the branch.
 

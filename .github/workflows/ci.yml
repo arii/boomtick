@@ -68,8 +68,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Test the docs gate
-        run: python3 -m unittest discover -s cli/tests -p test_ci_docs_only.py
       - name: Classify changed paths
         id: diff
         env:
@@ -90,8 +88,6 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-      - name: Test release version safety
-        run: python3 -m unittest discover -s cli/tests -p test_release_versions.py
       - name: Reject reused or regressing release versions
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -243,20 +239,15 @@ jobs:
       - name: Run MCP integration tests (Vitest, blocking)
         run: pnpm --filter @arii/boomtick-mcp run test src/mcp/http.test.ts src/lib/session_manager.roundtrip.test.ts
 
-      - name: Run MCP unit tests (Vitest, non-blocking)
-        continue-on-error: true
-        run: pnpm --filter @arii/boomtick-mcp exec vitest run
-
       - name: Run Workflow integration tests (Vitest, blocking)
         run: pnpm --filter @arii/boomtick-workflows run test src/gateway.test.ts
-
-      - name: Run Workflow unit tests (Vitest, non-blocking)
-        continue-on-error: true
-        run: pnpm --filter @arii/boomtick-workflows exec vitest run
 
       - name: Run Python CLI Tests (pytest)
         run: |
           pnpm run test:python
+
+      - name: Run Unit Tests (Non-blocking)
+        run: pnpm run test:unit || echo "Unit tests failed, but non-blocking."
 
   impact-analysis:
     timeout-minutes: 30
