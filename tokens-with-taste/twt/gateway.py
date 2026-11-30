@@ -92,8 +92,10 @@ _PARAM_SIZE = re.compile(
     r"(?<![a-z0-9])(?:(\d+(?:\.\d+)?)b|(\d{2,3})m)(?![a-z0-9])", re.IGNORECASE
 )
 _SMALL_TIER = re.compile(
-    r"(?<![a-z0-9])(?:micro|tiny|mini|small|lite|nano)(?![a-z0-9])", re.IGNORECASE
+    r"(?<![a-z0-9])(?:micro|tiny|mini|small|lite|nano|tts|image|live)(?![a-z0-9])",
+    re.IGNORECASE,
 )
+_GEMINI_VERSION = re.compile(r"(?:^|/)gemini-(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-|$)")
 GOOGLE_SIGNATURE_CACHE_SIZE = 1024
 # Blended USD per token used only to order paid models: input-heavy agent traffic.
 BLENDED_INPUT_WEIGHT = 0.8
@@ -113,9 +115,11 @@ def model_rank(model):
     # Price only, no static free tier: the catalog normalizes free
     # models to 0.0 prices, so they lead on merit. Unknown prices sort
     # last instead of jumping the queue on a free flag.
+    version = _GEMINI_VERSION.search(model["id"])
     return (
         blended_price(model),
         model["input_price"] if model["input_price"] is not None else float("inf"),
+        tuple(-int(part or 0) for part in version.groups()) if version else (0, 0, 0),
         model["id"],
     )
 
@@ -394,6 +398,14 @@ def eligible_models(catalog, provider, body, queue_phase=None):
         ]
     elif default_route and not strong_route and provider.get("free_only"):
         candidates = [m for m in candidates if m["free"]]
+    if (
+        default_route
+        and (strong_route or body.get("tools"))
+        and provider["id"] != "ollama"
+    ):
+        candidates = [
+            m for m in candidates if m["tools"] and queue_coding_model(m, body)
+        ]
     if body.get("tools"):
         candidates = [m for m in candidates if m["tools"]]
     if body.get("response_format") and body["response_format"].get("type") != "text":
