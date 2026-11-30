@@ -735,14 +735,19 @@ export function reconcileVerdict(
   result: CodeReviewResult,
   _diffForVerification: string
 ): CodeReviewResult {
-  if (result.llmVerdict !== 'fail') {
+  const openFindings = result.state?.findings?.filter(f => f.status === 'open') || [];
+  if (openFindings.length > 0) {
     return result;
   }
 
-  const openFindings = result.state?.findings?.filter(f => f.status === 'open') || [];
-  if (openFindings.length === 0) {
+  if (result.llmVerdict === 'fail') {
     console.warn(`⚠️  Downgrading FAIL→WARN: no open findings found to justify the FAIL verdict.`);
     return { ...result, llmVerdict: 'warn' };
+  }
+
+  if (result.llmVerdict === 'warn') {
+    console.warn(`⚠️  Downgrading WARN→PASS: no open findings found to justify the WARN verdict.`);
+    return { ...result, llmVerdict: 'pass' };
   }
 
   return result;
