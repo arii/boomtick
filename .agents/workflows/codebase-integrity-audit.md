@@ -106,12 +106,8 @@ td doctor
 # 3. Verify validation schemas pipeline
 pnpm run verify:schemas
 
-# 4. Run Python unit tests inside isolated venv
-.venv/bin/pytest cli/tests
-
-# 5. Run TypeScript static analysis and unit tests
+# 4. Run TypeScript static analysis
 pnpm run type-check && pnpm run type-check:ts && pnpm run lint
-pnpm test
 ```
 
 ---

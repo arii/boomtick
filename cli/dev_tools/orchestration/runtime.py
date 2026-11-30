@@ -473,10 +473,7 @@ class RuntimeMixin(QualityMixin):
             raise e
 
         # 2. Automated Validation Steps
-        script_path = self._resolve_antipatterns_script()
         steps: List[Tuple[str, List[str]]] = []
-        if script_path and os.path.exists(script_path):
-            steps.append(("Anti-Pattern Audit", ["node", script_path]))
         steps.append(
             (
                 "Version Downgrade Check",

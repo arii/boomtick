@@ -38,8 +38,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install BoomTick CLI
         run: pip install boomtick-cli
-      - name: Execute Audit Gate
-        run: td gh audit-gate
+      - name: Audit worktree
+        run: td audit-code --worktree .
 """,
 }
 

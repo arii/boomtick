@@ -7,11 +7,11 @@ import subprocess
 from collections import defaultdict
 from typing import Any, Dict, Optional
 from dev_tools.utils import get_github_client
-from dev_tools.orchestration.merge_gate import MergeGateMixin
+from dev_tools.orchestration.ci_ops import CIOpsMixin
 import dev_tools.orchestrator
 
 
-class PlanningMixin(MergeGateMixin):
+class PlanningMixin(CIOpsMixin):
     """Review/aggregation workflow planning."""
 
     def generate_review_workflow(

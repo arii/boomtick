@@ -38,6 +38,10 @@ def repo(tmp_path):
     (root / "docs" / "guide.md").write_text(
         "# Guide\n\n## Intro\n\nSome intro text here.\n"
     )
+    for path in ("docs/archive/old.md", "proofloop/PLAN.md", "proofloop/TRACKING.md"):
+        archived = root / path
+        archived.parent.mkdir(parents=True, exist_ok=True)
+        archived.write_text("# Stale planning notes\n")
     _git(["add", "-A"], root)
     _git(["commit", "-qm", "init"], root)
     _git(["remote", "add", "origin", str(root)], root)
@@ -225,7 +229,9 @@ def test_update_index_incremental_empty_collection_raises(repo, tmp_path, monkey
     meta = str(tmp_path / "meta.json")
     head = _head(repo)
     with open(meta, "w", encoding="utf-8") as handle:
-        json.dump({"last_indexed_sha": head}, handle)
+        json.dump(
+            {"last_indexed_sha": head, "excluded_paths": list(vs.SKIP_PATHS)}, handle
+        )
 
     class _EmptyCollection:
         def count(self):

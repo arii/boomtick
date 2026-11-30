@@ -44,6 +44,7 @@ SKIP_DIRS = frozenset(
         ".pytest_cache",
     }
 )
+SKIP_PATHS = ("docs/archive/", "proofloop/PLAN.md", "proofloop/TRACKING.md")
 
 
 def default_store_paths(repo_root: str) -> Tuple[str, str]:
@@ -161,15 +162,16 @@ def iter_repo_files(repo_root: str):
         for name in sorted(filenames):
             if name.startswith("."):
                 continue
-            if not name.endswith(INDEXABLE_EXTENSIONS):
-                continue
             full = os.path.join(dirpath, name)
+            relative = os.path.relpath(full, root)
+            if not _is_indexable(relative):
+                continue
             try:
                 if not os.path.isfile(full):
                     continue
             except OSError:
                 continue
-            found.append(os.path.relpath(full, root))
+            found.append(relative)
     return found
 
 
@@ -629,7 +631,15 @@ class VectorStore:
 
 
 def _is_indexable(path: str) -> bool:
-    return path.endswith(INDEXABLE_EXTENSIONS)
+    return path.endswith(INDEXABLE_EXTENSIONS) and not _is_excluded(path)
+
+
+def _is_excluded(path: str) -> bool:
+    relative = path.replace(os.sep, "/")
+    return any(
+        relative.startswith(item) if item.endswith("/") else relative == item
+        for item in SKIP_PATHS
+    )
 
 
 def drop_low_relative_scores(
@@ -670,6 +680,8 @@ def update_index(
     store = VectorStore(persist_directory=persist_directory)
     head_sha = git_head_sha(repo_root)
     meta = read_meta(meta_file)
+    if meta.get("excluded_paths") != list(SKIP_PATHS):
+        incremental = False
     last_sha = meta.get("last_indexed_sha", "") if incremental else ""
 
     updated_files: List[str] = []
@@ -778,6 +790,7 @@ def update_index(
             )
 
     if head_sha and store.collection is not None:
+        meta["excluded_paths"] = list(SKIP_PATHS)
         meta["last_indexed_sha"] = head_sha
         meta["updated_files"] = sorted(set(updated_files))
         write_meta(meta_file, meta)
@@ -810,6 +823,8 @@ def query_index(
     hits = []
     for item in results or []:
         meta = item.get("metadata") or {}
+        if _is_excluded(meta.get("filepath") or ""):
+            continue
         hits.append(
             {
                 "content": item.get("document", ""),

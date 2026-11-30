@@ -51,29 +51,6 @@ class OrchestratorBase:
             )
         return self._github
 
-    def _resolve_antipatterns_script(self) -> Optional[str]:
-        """Resolves the path to detect-antipatterns.mjs or returns None if missing."""
-        # 1. Try standard root location
-        script_path = "scripts/detect-antipatterns.mjs"
-        if os.path.exists(script_path):
-            return script_path
-
-        # 2. Fallback to absolute path relative to this file (robust for package-style execution)
-        # Location: cli/dev_tools/orchestrator.py -> ../../scripts/detect-antipatterns.mjs
-        abs_path = os.path.abspath(
-            os.path.join(
-                os.path.dirname(__file__),
-                "..",
-                "..",
-                "scripts",
-                "detect-antipatterns.mjs",
-            )
-        )
-        if os.path.exists(abs_path):
-            return abs_path
-
-        return None
-
     def _pnpm_has_script(self, script_name: str, cwd: Optional[str] = None) -> bool:
         """Checks if package.json in cwd defines script_name."""
         target_dir = cwd or os.getcwd()

@@ -92,8 +92,12 @@ _PARAM_SIZE = re.compile(
     r"(?<![a-z0-9])(?:(\d+(?:\.\d+)?)b|(\d{2,3})m)(?![a-z0-9])", re.IGNORECASE
 )
 _SMALL_TIER = re.compile(
-    r"(?<![a-z0-9])(?:micro|tiny|mini|small|lite|nano)(?![a-z0-9])", re.IGNORECASE
+    r"(?<![a-z0-9])(?:micro|tiny|mini|small|nano)(?![a-z0-9])", re.IGNORECASE
 )
+_NON_CODING_VARIANT = re.compile(
+    r"(?<![a-z0-9])(?:lite|tts|image|live)(?![a-z0-9])", re.IGNORECASE
+)
+_GEMINI_VERSION = re.compile(r"(?:^|/)gemini-(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-|$)")
 GOOGLE_SIGNATURE_CACHE_SIZE = 1024
 # Blended USD per token used only to order paid models: input-heavy agent traffic.
 BLENDED_INPUT_WEIGHT = 0.8
@@ -113,9 +117,11 @@ def model_rank(model):
     # Price only, no static free tier: the catalog normalizes free
     # models to 0.0 prices, so they lead on merit. Unknown prices sort
     # last instead of jumping the queue on a free flag.
+    version = _GEMINI_VERSION.search(model["id"])
     return (
         blended_price(model),
         model["input_price"] if model["input_price"] is not None else float("inf"),
+        tuple(-int(part or 0) for part in version.groups()) if version else (0, 0, 0),
         model["id"],
     )
 
@@ -292,14 +298,18 @@ def nebius_length_retry(request, model, prompt_tokens):
     return {key: new for key in limits} if new > old else None
 
 
-def queue_coding_model(model, body):
+def coding_model(model, body, *, queue=False):
     model_id = model["id"].lower()
-    if model_id in {"auto", "free"} or model_id.endswith(("/auto", "/free")):
+    if (
+        model_id in {"auto", "free"}
+        or model_id.endswith(("/auto", "/free"))
+        or _NON_CODING_VARIANT.search(model_id)
+    ):
         return False
     sizes = [
         float(b) if b else float(m) / 1000 for b, m in _PARAM_SIZE.findall(model_id)
     ]
-    if (sizes and max(sizes) < 14) or _SMALL_TIER.search(model_id):
+    if (sizes and max(sizes) < 14) or (queue and _SMALL_TIER.search(model_id)):
         return False
     output = model.get("max_output_tokens")
     requested = [
@@ -354,7 +364,7 @@ def eligible_models(catalog, provider, body, queue_phase=None):
             and (
                 not body.get("tools")
                 or provider["id"] == "ollama"
-                or queue_coding_model(m, body)
+                or coding_model(m, body, queue=True)
             )
         ]
     elif queue_phase == "nebius":
@@ -367,7 +377,7 @@ def eligible_models(catalog, provider, body, queue_phase=None):
             and m.get("input_price") is not None
             and m.get("output_price") is not None
             and (m["input_price"] > 0 or m["output_price"] > 0)
-            and queue_coding_model(m, body)
+            and coding_model(m, body, queue=True)
         ]
     elif queue_phase == "google":
         candidates = [
@@ -379,7 +389,7 @@ def eligible_models(catalog, provider, body, queue_phase=None):
             and m.get("input_price") is not None
             and m.get("output_price") is not None
             and (m["input_price"] > 0 or m["output_price"] > 0)
-            and queue_coding_model(m, body)
+            and coding_model(m, body, queue=True)
         ]
     elif strong_route and provider["id"] != "ollama":
         # Strong is the paid tier: exclude $0-priced models even when they
@@ -391,6 +401,8 @@ def eligible_models(catalog, provider, body, queue_phase=None):
             for m in candidates
             if not m.get("free")
             and ((m.get("input_price") or 0) > 0 or (m.get("output_price") or 0) > 0)
+            and m["tools"]
+            and coding_model(m, body)
         ]
     elif default_route and not strong_route and provider.get("free_only"):
         candidates = [m for m in candidates if m["free"]]

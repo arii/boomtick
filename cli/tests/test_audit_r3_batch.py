@@ -181,7 +181,11 @@ def test_update_index_reembeds_dirty_buffers(tmp_path, monkeypatch):
     _git(["commit", "-qm", "init"], root)
 
     meta = tmp_path / "meta.json"
-    meta.write_text(json.dumps({"last_indexed_sha": _head(root)}))
+    meta.write_text(
+        json.dumps(
+            {"last_indexed_sha": _head(root), "excluded_paths": list(vs.SKIP_PATHS)}
+        )
+    )
 
     (root / "a.py").write_text("x = 2\n")  # dirty, uncommitted
     (root / "b.py").write_text("y = 3\n")  # untracked, uncommitted

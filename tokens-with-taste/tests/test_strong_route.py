@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 from test_gateway import reply, run, setup
-from twt.gateway import Gateway, create_app, eligible_models
+from twt.gateway import Gateway, create_app, eligible_models, model_rank
 
 
 def test_strong_local_free_nebius_order_and_receipt(store, monkeypatch):
@@ -79,6 +79,28 @@ def test_strong_uses_catalog_models_not_a_named_selection():
     assert eligible_models(models, provider, {"model": "route:default"}) == models[:2]
     stale = {**provider, "strong_model": "model-a"}
     assert eligible_models(models, stale, {"model": "route:strong"}) == models[:2]
+
+    provider = {"id": "google"}
+    models = [
+        strong_row("google", f"gemini-{variant}", False)
+        for variant in (
+            "3.1-flash-lite",
+            "3.8-image",
+            "3.9-live",
+            "3.9-tts",
+            "3.9-flash",
+            "3.10-flash",
+        )
+    ]
+    models.append(
+        {**strong_row("google", "gemini-4-flash", False), "context_length": 4096}
+    )
+    assert [
+        model["id"]
+        for model in sorted(
+            eligible_models(models, provider, {"model": "route:strong"}), key=model_rank
+        )
+    ] == ["gemini-3.10-flash", "gemini-3.9-flash"]
 
 
 def test_strong_paid_fallback_still_obeys_budget(store, monkeypatch):

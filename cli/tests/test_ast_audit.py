@@ -130,7 +130,7 @@ def test_audit_directory(tmp_path):
     assert str(file_b) not in results
 
 
-def test_orchestrator_get_audit_results_directory_integration(tmp_path, mocker):
+def test_orchestrator_get_audit_results_directory_integration(tmp_path):
     """Test Orchestrator.get_audit_results with directory target integration."""
     orch = Orchestrator()
 
@@ -147,18 +147,6 @@ export function Feature() {
 }
 """,
         encoding="utf-8",
-    )
-
-    mocker.patch.object(
-        orch,
-        "_resolve_antipatterns_script",
-        return_value="scripts/detect-antipatterns.mjs",
-    )
-    mocker.patch(
-        "dev_tools.orchestrator.run_command",
-        return_value=mocker.MagicMock(
-            returncode=0, stdout='{"violations": {}, "config": {}}'
-        ),
     )
 
     res = orch.get_audit_results(targets=[str(subdir)])

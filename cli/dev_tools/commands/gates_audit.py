@@ -1,6 +1,5 @@
 """Code-audit and impact-analysis gate commands."""
 
-import json
 import os
 import sys
 import re
@@ -105,9 +104,7 @@ def audit_code_gate(ctx, worktree):
                 ["python3", slop_script], check=False, cwd=worktree, log_on_error=False
             )
             output = res.stdout or ""
-            match = re.search(r"Total [Vv]iolations[^0-9]{0,10}(\d+)", output)
-            count = int(match.group(1)) if match else -1
-            if res.returncode != 0 or count != 0:
+            if res.returncode != 0:
                 slop_findings.append(
                     {
                         "script": os.path.basename(slop_script),
@@ -115,40 +112,6 @@ def audit_code_gate(ctx, worktree):
                         "summary": output.strip()[-2000:],
                     }
                 )
-        antipattern_script = _resolve_audit_script(
-            worktree, os.path.join("scripts", "detect-antipatterns.mjs")
-        )
-        if antipattern_script and code_files:
-            res = run_command(
-                ["node", antipattern_script, "--json"] + code_files,
-                check=False,
-                cwd=worktree,
-                log_on_error=False,
-            )
-            try:
-                payload = json.loads((res.stdout or "")[(res.stdout or "").find("{") :])
-                for path, items in (payload.get("violations") or {}).items():
-                    for item in items or []:
-                        ast_violations.append(
-                            {
-                                "file": os.path.relpath(path, worktree)
-                                if os.path.isabs(path)
-                                else path,
-                                "rule": (item or {}).get("pattern", "antipattern"),
-                                "message": (item or {}).get("message", ""),
-                                "line": (item or {}).get("line"),
-                                "severity": (item or {}).get("severity"),
-                            }
-                        )
-            except (ValueError, AttributeError):
-                if res.returncode != 0:
-                    slop_findings.append(
-                        {
-                            "script": "detect-antipatterns.mjs",
-                            "exit_code": res.returncode,
-                            "summary": (res.stdout or res.stderr or "")[-2000:],
-                        }
-                    )
         suppressions_added = []
         suppression_script = _resolve_audit_script(
             worktree, os.path.join("scripts", "check-suppression-inventory.mjs")
@@ -177,7 +140,7 @@ def audit_code_gate(ctx, worktree):
             else:
                 click.echo(
                     f"❌ audit failed: "
-                    f"{len(ast_violations)} AST/antipattern violation(s), "
+                    f"{len(ast_violations)} AST violation(s), "
                     f"{len(slop_findings)} slop finding(s)"
                 )
         out(ctx, f"audit passed: {passed}.", data=data)

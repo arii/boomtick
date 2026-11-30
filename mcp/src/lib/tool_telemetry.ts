@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export const TELEMETRY_FILENAME = ".agent_tool_telemetry.jsonl";
+const TELEMETRY_FILENAME = ".agent_tool_telemetry.jsonl";
 
-export interface ToolTelemetryLine {
+interface ToolTelemetryLine {
   tool: string;
   /** Lane session locus: MCP tool handlers carry no session id, so the
    * worktree path they ran against identifies the calling session. */
