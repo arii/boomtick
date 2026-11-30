@@ -155,9 +155,37 @@ def submit(
     }
 
 
+def _existing_scope_files(worktree, files):
+    """Scope files that exist on disk or are known to git (incl. deletions).
+
+    Workers routinely delete files (#453 removed a dead module); the
+    deleted paths still match the index, but paths matching neither disk
+    nor index (phantom scope entries) make plain `git add` fail the whole
+    submit. Drop those loudly instead.
+    """
+    tracked = _run(["git", "ls-files", "-z"], worktree)
+    known = set()
+    if tracked.returncode == 0:
+        known = set((tracked.stdout or "").split("\0"))
+    existing, missing = [], []
+    for path in files:
+        full = os.path.join(worktree, path)
+        if os.path.lexists(full) or path in known:
+            existing.append(path)
+        else:
+            missing.append(path)
+    return existing, missing
+
+
 def _commit(worktree, files, message):
     """Stage scope files and commit (mirrors commitPatchHandler)."""
-    add = _run(["git", "add", "--"] + files, worktree)
+    existing, missing = _existing_scope_files(worktree, files)
+    if missing:
+        log_warn(
+            f"submit_pr: skipping phantom scope paths "
+            f"({', '.join(missing)}); not on disk or in git"
+        )
+    add = _run(["git", "add", "-A", "--"] + existing, worktree)
     if add.returncode != 0:
         raise SubmitError(f"Failed to stage: {(add.stderr or '').strip()[:200]}")
     done = _run(["git", "commit", "-m", message], worktree)
