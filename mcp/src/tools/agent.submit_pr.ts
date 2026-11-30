@@ -10,7 +10,7 @@ const SCOPE_TOOLS = new Set(["td.verify_scope", "td.audit_worktree"]);
 /**
  * Submit a branch as a pull request (push + open, draft by default). Agents submit;
  * humans merge. There is intentionally no merge authority here:
- * human merging stays in `td agent merge-approved --execute`.
+ * humans merge in GitHub.
  *
  * Deterministic CLI exit node (#1139 item 1): the push + PR open runs
  * through `td agent submit-pr`, not through inline git/gh calls. This

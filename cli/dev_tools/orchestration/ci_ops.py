@@ -6,10 +6,25 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import textwrap
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from dev_tools.models import PrDiffResponse, PrViewResponse, RunJobsResponse
-from dev_tools.utils import log_info, CLIError, log_error, log_warn
+from dev_tools.models import (
+    IssueSummary,
+    PRSummary,
+    PrDiffResponse,
+    PrViewResponse,
+    RunJobsResponse,
+)
+from dev_tools.utils import (
+    log_info,
+    CLIError,
+    log_error,
+    log_warn,
+    get_github_client,
+    run_git_commands,
+)
 from dev_tools.orchestration.runtime import RuntimeMixin
 import dev_tools.orchestrator
 
@@ -635,3 +650,375 @@ Follow the "Audit comment template" in `docs/agent/issue-audit-rules.md` to post
             {"run_id": run_id, "total_count": len(jobs), "jobs": jobs}
         )
         return resp.model_dump()
+
+    def resolve_conflicts_headless(self, strategy: Optional[str] = None) -> List[str]:
+        """Resolve merge conflicts without a TTY."""
+        files = self.find_conflict_files()
+        resolved, failed = [], []
+        for f in files:
+            if self.resolve_conflict(f, strategy=strategy):
+                resolved.append(f)
+            else:
+                failed.append(f)
+        if failed:
+            raise CLIError(f"Failed to resolve: {', '.join(failed)}")
+        return resolved
+
+    def repair_context(
+        self,
+        log: Optional[str] = None,
+        log_file: Optional[str] = None,
+        prNumber: Optional[int] = None,
+    ) -> List[str]:
+        """Assemble repair context for an agent session."""
+        from dev_tools.services.repair_service import RepairService
+
+        pipeline = RepairService()
+        prompts: List[str] = []
+        if log:
+            p_log = pipeline.generate_prompt(log)
+            if p_log:
+                prompts.append(p_log)
+        elif log_file:
+            with open(log_file, encoding="utf-8") as f:
+                for line in f:
+                    p = pipeline.generate_prompt(line)
+                    if p:
+                        prompts.append(p)
+        elif prNumber:
+            repo_name = dev_tools.orchestrator.get_repo_name()
+            g = get_github_client()
+            repo = g.get_repo(repo_name)
+            pr = repo.get_pull(prNumber)
+            check_runs = self.github.fetch_check_runs(pr.head.sha)
+            for run in check_runs:
+                if run.get("conclusion") == "failure":
+                    run_id = run.get("id")
+                    if isinstance(run_id, int):
+                        logs = self.github.fetch_check_run_logs(
+                            run_id, external_id=run.get("external_id")
+                        )
+                        for line in logs.splitlines():
+                            p = pipeline.generate_prompt(line)
+                            if p:
+                                prompts.append(p)
+        # Filter out None values to satisfy return type list[str]
+        return [p for p in prompts if p is not None]
+
+    def suggest_next_action(self, repo: Optional[str] = None) -> Dict[str, Any]:
+        """Pre-evaluate repository state and provide deterministic suggestions or fallback to LLM."""
+        open_prs_res = self.list_prs(state="open", limit=100, repo=repo)
+        open_prs_count = len(open_prs_res.get("prs", []))
+
+        extra_kwargs = {"repo": repo} if repo else {}
+        workflow_runs = self.github.fetch_workflow_runs(**extra_kwargs)
+        failing_runs_count = sum(
+            1
+            for run in workflow_runs
+            if run.get("conclusion") in ("failure", "timed_out")
+            or run.get("status") in ("in_progress", "queued")
+            and run.get("conclusion") == "failure"
+        )
+
+        from dev_tools.services import local_sessions as _ls
+        from dev_tools.services.local_sessions import repo_root_for
+
+        try:
+            active_sessions_count: Optional[int] = len(
+                _ls.scan_sessions(repo_root_for(None))
+            )
+            sessions_unknown = False
+        except Exception:
+            # A failed scan means the sessions dimension is UNKNOWN —
+            # never default to 0, which would read as healthy.
+            active_sessions_count = None
+            sessions_unknown = True
+
+        if (
+            open_prs_count == 0
+            and failing_runs_count == 0
+            and not sessions_unknown
+            and active_sessions_count == 0
+        ):
+            suggestion = "SUGGEST: none :: All queues clear and checks green."
+            return {
+                "status": "success",
+                "suggestion": suggestion,
+                "fast_path": True,
+                "counts": {
+                    "open_prs": open_prs_count,
+                    "failing_runs": failing_runs_count,
+                    "active_sessions": active_sessions_count,
+                },
+                "sessions_unknown": sessions_unknown,
+                "runnable_command": None,
+            }
+
+        # Determine runnable command based on highest-priority state
+        runnable_command = "td --json preflight"
+        open_prs = open_prs_res.get("prs", [])
+
+        # 1. Check for merge conflicts
+        conflicted_pr = None
+        for pr in open_prs:
+            merge_state = (pr.get("mergeStateStatus") or "").upper()
+            if merge_state in ("DIRTY", "CONFLICTING"):
+                conflicted_pr = pr.get("number")
+                break
+        if conflicted_pr is not None:
+            runnable_command = f"td gh resolve-conflicts --pr {conflicted_pr}"
+        elif failing_runs_count > 0:
+            # 2. Check for failing CI runs
+            target_pr = None
+            if open_prs:
+                target_pr = open_prs[0].get("number")
+            if target_pr is not None:
+                runnable_command = f"td --json repo ci-logs --pr {target_pr}"
+            else:
+                runnable_command = "td --json repo ci-logs"
+        else:
+            # 3. Check for requested changes
+            changes_requested_pr = None
+            for pr in open_prs:
+                pr_num = pr.get("number")
+                decision = self.github.fetch_pr_review_decision(pr_num, repo=repo)
+                if decision == "CHANGES_REQUESTED":
+                    changes_requested_pr = pr_num
+                    break
+
+            if changes_requested_pr is not None:
+                runnable_command = f"td gh read-pr-reviews --pr {changes_requested_pr}"
+            else:
+                runnable_command = "td --json preflight"
+
+        sessions_label = "UNKNOWN" if sessions_unknown else active_sessions_count
+        suggestion = (
+            f"SUGGEST: "
+            f"triage :: "
+            f"Action items "
+            f"found (Open "
+            f"PRs: {open_prs_count}, "
+            f"Failing Runs: "
+            f"{failing_runs_count}, Active "
+            f"Sessions: {sessions_label})."
+        )
+        if sessions_unknown:
+            suggestion += " Sessions scan unavailable; sessions count unknown."
+        return {
+            "status": "success",
+            "suggestion": suggestion,
+            "fast_path": False,
+            "counts": {
+                "open_prs": open_prs_count,
+                "failing_runs": failing_runs_count,
+                "active_sessions": active_sessions_count,
+            },
+            "sessions_unknown": sessions_unknown,
+            "runnable_command": runnable_command,
+        }
+
+    def list_prs(
+        self,
+        state: str = "open",
+        limit: int = 100,
+        includeDrafts: bool = True,
+        labels: Optional[List[str]] = None,
+        repo: Optional[str] = None,
+        **kwargs,
+    ) -> Dict[str, Any]:
+        """Lists PRs with optional filtering."""
+        if "include_drafts" in kwargs:
+            includeDrafts = kwargs["include_drafts"]
+        if "labels" in kwargs and labels is None:
+            labels = kwargs["labels"]
+        extra_kwargs = {"repo": repo} if repo else {}
+        prs = self.github.list_pull_requests(
+            state=state, limit=limit, labels=labels, **extra_kwargs
+        )
+
+        if not includeDrafts:
+            prs = [pr for pr in prs if not pr.get("isDraft")]
+
+        return {
+            "status": "success",
+            "prs": [PRSummary(**pr).model_dump() for pr in prs],
+        }
+
+    def list_issues(
+        self,
+        state: str = "open",
+        limit: int = 100,
+        labels: Optional[List[str]] = None,
+        **kwargs,
+    ) -> Dict[str, Any]:
+        """Lists issues with optional filtering."""
+        if "labels" in kwargs and labels is None:
+            labels = kwargs["labels"]
+        issues = self.github.list_issues(state=state, limit=limit, labels=labels)
+
+        return {
+            "status": "success",
+            "issues": [IssueSummary(**issue).model_dump() for issue in issues],
+        }
+
+    def get_pr_comments(self, prNumber: int, **kwargs) -> Dict[str, Any]:
+        """Fetches and aggregates standard issue comments and inline review comments for a PR."""
+        if "prNumber" in kwargs:
+            prNumber = kwargs["prNumber"]
+        pr = self.github.fetch_pr_details(prNumber)
+        issue_comments = self.github.fetch_issue_comments(prNumber)
+        review_comments = self.github.fetch_review_comments(prNumber)
+
+        return {
+            "pr": {
+                "number": pr.get("number"),
+                "title": pr.get("title"),
+                "state": pr.get("state"),
+                "html_url": pr.get("html_url"),
+            },
+            "comments": [
+                {
+                    "user": c.get("user", {}).get("login"),
+                    "body": c.get("body"),
+                    "created_at": c.get("created_at"),
+                }
+                for c in issue_comments
+            ],
+            "review_comments": [
+                {
+                    "user": c.get("user", {}).get("login"),
+                    "path": c.get("path"),
+                    "line": c.get("line"),
+                    "body": c.get("body"),
+                    "created_at": c.get("created_at"),
+                }
+                for c in review_comments
+            ],
+        }
+
+    def aggregate_prs(self, target_branch: str, prNumbers: List[int]) -> Dict[str, Any]:
+        """
+        Aggregates multiple PRs into a single target branch and creates a consolidated PR.
+        """
+        base_branch = dev_tools.orchestrator.get_config().base_branch_name
+
+        # 1. Isolation & Cleanliness
+        run_git_commands(
+            [
+                ["git", "checkout", base_branch],
+                ["git", "pull", "origin", base_branch],
+                ["git", "checkout", "-b", target_branch],
+            ]
+        )
+
+        aggregate_body = ""
+        successfully_merged = []
+
+        from dev_tools.utils.concurrency import run_concurrently
+
+        pr_details_map = {}
+        if prNumbers:
+
+            def fetch_pr_details_with_error(pr_num):
+                try:
+                    return pr_num, self.github.fetch_pr_details(pr_num)
+                except Exception as e:
+                    raise CLIError(f"Failed to fetch PR #{pr_num}: {e}")
+
+            results = run_concurrently(
+                fetch_pr_details_with_error,
+                prNumbers,
+                max_workers=4,
+                ignore_exceptions=False,
+            )
+            for pr_num, pr_detail in results:
+                pr_details_map[pr_num] = pr_detail
+
+        for pr_num in prNumbers:
+            # 2. Sequential Extraction & Deterministic Sequence
+            pr_data = pr_details_map.get(pr_num) or {}
+            head_ref = pr_data.get("head", {}).get("ref")
+            title = pr_data.get("title")
+            body = pr_data.get("body") or ""
+
+            if not head_ref:
+                raise CLIError(f"Could not determine head ref for PR #{pr_num}")
+
+            # 2.5 Handle forks by using git fetch
+            # This ensures the branch is available locally and handles forks correctly
+            # and switch back to target branch.
+            run_git_commands(
+                [
+                    ["git", "fetch", "origin", f"+pull/{pr_num}/head:{head_ref}"],
+                    ["git", "checkout", target_branch],
+                ]
+            )
+
+            # 3. Safety First: Attempt automated integration merge
+            # Use 'ort' strategy implicitly by standard merge if git version supports it,
+            # or just standard merge.
+            merge_cmd = [
+                "git",
+                "merge",
+                head_ref,
+                "-m",
+                f"Merging PR #{pr_num}: {title}",
+            ]
+            res = dev_tools.orchestrator.run_command(merge_cmd, check=False)
+
+            if not isinstance(res, subprocess.CompletedProcess):
+                raise CLIError("Merge execution failed")
+
+            if res.returncode != 0:
+                # Detect "refusing to merge unrelated histories" and retry
+                # Safely handle potential None values if capture failed
+                merge_output = (res.stdout or "") + (res.stderr or "")
+                if "unrelated histories" in merge_output.lower():
+                    log_warn(
+                        f"Disjoint history detected for PR #{pr_num}. Retrying with --allow-unrelated-histories"
+                    )
+                    res = dev_tools.orchestrator.run_command(
+                        merge_cmd + ["--allow-unrelated-histories"], check=False
+                    )
+                    if not isinstance(res, subprocess.CompletedProcess):
+                        raise CLIError(
+                            "Retry merge with --allow-unrelated-histories failed execution"
+                        )
+
+                if res.returncode != 0:
+                    # Conflict encountered
+                    dev_tools.orchestrator.run_command(["git", "merge", "--abort"])
+                    error_msg = textwrap.dedent(f"""
+                        CRITICAL: Conflict in PR #{pr_num}. Restored stable state of {target_branch}.
+
+                        Fallback Strategy:
+                        If native merging fails due to heavy conflicts or history divergence:
+                        1. Generate a patch: `git diff {target_branch}...{head_ref} > pr_{pr_num}.patch`
+                        2. Apply manually: `git apply pr_{pr_num}.patch` and resolve rejects.
+                        3. Or retry merge with: `git merge {head_ref} --allow-unrelated-histories`
+                    """).strip()
+                    raise CLIError(error_msg, code=res.returncode)
+
+            # 4. Metadata Preservation
+            successfully_merged.append(pr_num)
+            aggregate_body += f"Closes #{pr_num}\n\n### Description from PR #{pr_num} ({title}):\n{body}\n\n---\n"
+
+        # Push the compiled branch
+        dev_tools.orchestrator.run_command(
+            ["git", "push", "-u", "origin", target_branch]
+        )
+
+        # Create consolidated PR
+        pr_title = f"Aggregated Feature: {target_branch}"
+        pr_res = self.github.create_pull_request(
+            pr_title, aggregate_body, target_branch, base_branch
+        )
+        pr_url = pr_res.get("html_url")
+
+        return {
+            "status": "success",
+            "branch": target_branch,
+            "merged_prs": successfully_merged,
+            "pr_url": pr_url,
+            "message": f"Successfully aggregated {len(successfully_merged)} PRs into {target_branch}",
+        }
