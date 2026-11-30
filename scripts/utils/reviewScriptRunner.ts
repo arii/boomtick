@@ -41,7 +41,29 @@ export async function runReviewScript(options: ReviewScriptOptions): Promise<voi
   }
 }
 
+const QUOTA_PATTERNS = [
+  /429/,
+  /resource_exhausted/i,
+  /quota/i,
+  /rate limit/i,
+  /spend cap/i,
+  /token.*limit/i,
+];
+
+export function isQuotaExhaustion(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return QUOTA_PATTERNS.some(pattern => pattern.test(message));
+}
+
 export function handleScriptError(error: unknown, scriptName: string): void {
-  console.error(`❌ Agent ${scriptName} failed: ${error instanceof Error ? error.message : String(error)}`);
+  const message = error instanceof Error ? error.message : String(error);
+  if (isQuotaExhaustion(error)) {
+    console.warn(
+      `⚠️ Agent ${scriptName} skipped: reviewer out of quota (${message}). ` +
+        `Quota is capacity, not a code failure: not failing CI.`
+    );
+    return;
+  }
+  console.error(`❌ Agent ${scriptName} failed: ${message}`);
   process.exit(1);
 }
