@@ -1441,6 +1441,21 @@ class Gateway:
                 if response.status_code >= 400:
                     if routed:
                         attempt["reason"] = f"upstream HTTP {response.status_code}"
+                        if (
+                            response.status_code == 400
+                            and not queue_phase
+                            and trace["route"] == "route:strong"
+                        ):
+                            # A 400 on a strong request can be model-specific
+                            # (a non-chat catalog entry such as a music or
+                            # guard model rejecting a chat call) rather than
+                            # request-shaped. Advance within the provider,
+                            # bounded, like 429/403/404. Default requests keep
+                            # the one-shot 400 contract.
+                            if self._has_next_catalog_model(
+                                provider, ranked, trace, hallucinated
+                            ):
+                                pending.appendleft(provider)
                         if response.status_code in MODEL_REFUSAL_STATUSES:
                             self.cool(
                                 key,
