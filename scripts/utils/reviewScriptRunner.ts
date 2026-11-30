@@ -50,7 +50,7 @@ const QUOTA_PATTERNS = [
   /token.*limit/i,
 ];
 
-export function isQuotaExhaustion(error: unknown): boolean {
+function isQuotaExhaustion(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return QUOTA_PATTERNS.some(pattern => pattern.test(message));
 }

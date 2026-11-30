@@ -384,7 +384,7 @@ export function getDynamicRouteMapping(graph: DependencyGraph): Record<string, s
 }
 
 /** Read the consuming repository's authoritative concrete-route inventory. */
-export function loadUrlInventory(): string[] {
+function loadUrlInventory(): string[] {
   const source = IMPACT_CONFIG.URL_INVENTORY_FILE;
   try {
     const urls: unknown = JSON.parse(fs.readFileSync(source, 'utf-8'));
