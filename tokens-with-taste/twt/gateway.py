@@ -1576,6 +1576,14 @@ class Gateway:
                 )
                 if model["free"]:
                     self.cool(key, 300, "transport failure cooldown", True)
+                if (
+                    routed
+                    and not queue_phase
+                    and self._has_next_catalog_model(
+                        provider, ranked, trace, hallucinated
+                    )
+                ):
+                    pending.appendleft(provider)
             finally:
                 if attempt["http_status"] != 429:
                     hard_failure = True
