@@ -773,6 +773,13 @@ export async function withRetry<T>(
                           errorMsg.toLowerCase().includes('rate limit') ||
                           errorMsg.toLowerCase().includes('resource_exhausted') ||
                           errorMsg.includes('RESOURCE_EXHAUSTED');
+      // Spend-cap / quota exhaustion never recovers on retry: fail fast
+      // instead of burning attempts and backoff against a dead key.
+      const isPermanentQuota = /spend(ing)? cap|quota|billing|ai\.studio\/spend/i.test(errorMsg);
+      if (isPermanentQuota) {
+        console.warn(`⚠️ Permanent quota exhaustion, not retrying: ${errorMsg.split('\n')[0]}`);
+        throw error;
+      }
       const isTransient = isRateLimit ||
                           errorMsg.includes('500') ||
                           errorMsg.includes('502') ||
