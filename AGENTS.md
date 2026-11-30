@@ -27,7 +27,7 @@ The MCP surface is 11 consolidated tools (schema consolidation 15 → 9/11, feat
 | Resolve / Check Conflicts | `github_pr` (`include: ["conflicts"]`) | `td gh resolve` / `td gh merge-conflicts` | `git merge` |
 | Run UX / DOM Audits | N/A (Vitest suite) | `td ux audit` | `pnpm exec vitest` |
 | Dispatch Local Session | N/A (local worktree sessions) | `td agent run` | N/A |
-| Run Test Suites | `repo_test` | `td test` / `td test cli` | `pnpm test` / `pytest` |
+| Run Test Suites | `repo_test` | `td test` | Only functional integration tests are permitted. Unit tests are deprecated and must not be included in CI. Functional integration tests are the only blocking test requirement. |
 | Multi-Repo Context & Status | `repo_context` (`scope: "all"`) | `td multi-repo status` / `td multi-repo context-warm` | N/A |
 | Run Constrained Workflows | `run_workflow` (registry: `boomtick://workflows/registry`) | N/A (workflows package) | N/A |
 
