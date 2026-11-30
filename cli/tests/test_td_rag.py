@@ -225,7 +225,9 @@ def test_update_index_incremental_empty_collection_raises(repo, tmp_path, monkey
     meta = str(tmp_path / "meta.json")
     head = _head(repo)
     with open(meta, "w", encoding="utf-8") as handle:
-        json.dump({"last_indexed_sha": head}, handle)
+        json.dump(
+            {"last_indexed_sha": head, "excluded_paths": list(vs.SKIP_PATHS)}, handle
+        )
 
     class _EmptyCollection:
         def count(self):
