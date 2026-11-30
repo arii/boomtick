@@ -390,10 +390,7 @@ def eligible_models(catalog, provider, body, queue_phase=None):
             m
             for m in candidates
             if not m.get("free")
-            and (
-                (m.get("input_price") or 0) > 0
-                or (m.get("output_price") or 0) > 0
-            )
+            and ((m.get("input_price") or 0) > 0 or (m.get("output_price") or 0) > 0)
         ]
     elif default_route and not strong_route and provider.get("free_only"):
         candidates = [m for m in candidates if m["free"]]
