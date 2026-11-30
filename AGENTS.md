@@ -27,7 +27,7 @@ The MCP surface is 11 consolidated tools (schema consolidation 15 → 9/11, feat
 | Resolve / Check Conflicts | `github_pr` (`include: ["conflicts"]`) | `td gh resolve` / `td gh merge-conflicts` | `git merge` |
 | Run UX / DOM Audits | N/A (Vitest suite) | `td ux audit` | `pnpm exec vitest` |
 | Dispatch Local Session | N/A (local worktree sessions) | `td agent run` | N/A |
-| Run Test Suites | `repo_test` | `td test` | Only functional integration tests are permitted. Unit tests are deprecated and must not be included in CI. Functional integration tests are the only blocking test requirement. |
+| Run Test Suites | `repo_test` | `td test` | Run focused functional integration tests for the affected behavior; do not require a full unit suite. |
 | Multi-Repo Context & Status | `repo_context` (`scope: "all"`) | `td multi-repo status` / `td multi-repo context-warm` | N/A |
 | Run Constrained Workflows | `run_workflow` (registry: `boomtick://workflows/registry`) | N/A (workflows package) | N/A |
 
@@ -116,7 +116,7 @@ Config path: `~/.cursor/mcp.json` or `.cursor/mcp.json`
 - No new dependency without saying what it replaces or enables.
 - No placeholder code that returns fake success. Fail loudly or don't ship it.
 - Docs describe what exists. Verify every path, script and workflow you mention.
-- Before reporting done, run `td preflight` and paste the result. Also run `python3 .agents/scripts/audit-ai-slop.py`, which CI runs and preflight does not. Tests are not required per change. Vitest unit suites report in CI without blocking; functional integration checks gate a merge, and the Python suites still block until they are split into integration and unit (#1489).
+- Before reporting done, run `td preflight` and paste the result. Also run `python3 .agents/scripts/audit-ai-slop.py`, which CI runs and preflight does not. Run focused functional checks when behavior changes. Since #1533, the TypeScript integration checks block and the root Vitest and ProofLoop suites report without blocking. CI and release still run Python suites; they are not a blanket local requirement.
 
 ## 5. Code Map
 

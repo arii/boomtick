@@ -90,12 +90,8 @@ The agent must initialize its sandbox environment exactly as follows:
   pnpm run lint
   pnpm run type-check
 
-  # Run python test suite
-  pytest cli/tests
-
-  # Run typescript unit tests
-  pnpm run test
   ```
+- Re-run the affected functional integration checks or reproduce the specific failing CI job. Do not require full unit suites for local validation.
 - If any of these checks fail, the agent must treat the new errors as feedback, adjust its fix, and repeat Step 4.
 
 ## Step 5: Retry Limit and Back-off
@@ -130,9 +126,9 @@ The CI Remediation Agent Workflow is considered complete and successful when all
 - [ ] **Verification**: The file `.agents/workflows/ci-remediation.md` exists and contains all required spec-driven sections.
 - [ ] **Setup Instructions**: The workflow explicitly mandates environment setup with `source .venv/bin/activate` and `td doctor`.
 - [ ] **Log Triage**: Detailed instructions are provided to retrieve CI logs using `gh` or `td`.
-- [ ] **Validation Protocol**: The workflow requires local validation using `pnpm run lint`, `pnpm run type-check`, `pnpm run test`, and `pytest cli/tests`.
+- [ ] **Validation Protocol**: The workflow requires lint, type checks, and focused verification of the failing CI job or affected behavior.
 - [ ] **Attempt Limit**: An explicit maximum limit of 3 tries is defined to prevent infinite agent loops.
-- [ ] **No Regressions**: All existing CLI and workspace tests continue to pass perfectly.
+- [ ] **No Regressions**: The affected functional checks pass.
 - [ ] **Zero Findings**: Running `td gh validate-issue --file .agents/workflows/ci-remediation.md` returns zero findings and zero warnings.
 
 ### Validation Steps
@@ -142,10 +138,8 @@ The CI Remediation Agent Workflow is considered complete and successful when all
    source .venv/bin/activate
    td gh validate-issue --file .agents/workflows/ci-remediation.md
    ```
-3. Run the complete workspace linting, type-checking, and testing suites to verify system integrity:
+3. Run workspace lint and type checks, then the focused checks from Step 4:
    ```bash
    pnpm run lint
    pnpm run type-check
-   pnpm run test
-   pytest cli/tests
    ```
