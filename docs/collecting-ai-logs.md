@@ -49,7 +49,7 @@ Fetches the most recent workflow runs (defaults to 50) and downloads their `depl
 
 **Example:**
 ```bash
-LIMIT_RUNS=10 WORKFLOW_NAME="Smoke Test Impact Analysis" ./scripts/bulk_collect_runs.sh
+LIMIT_RUNS=10 ./scripts/bulk_collect_runs.sh
 ```
 
 ## Auditing the Output
