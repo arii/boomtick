@@ -1,10 +1,17 @@
 import asyncio
 import json
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 from test_gateway import reply, run, setup
-from twt.gateway import Gateway, create_app, eligible_models, model_rank
+from twt.gateway import (
+    Gateway,
+    create_app,
+    eligible_models,
+    google_quota_window,
+    model_rank,
+)
 
 
 def test_strong_local_free_nebius_order_and_receipt(store, monkeypatch):
@@ -418,6 +425,79 @@ def test_strong_fallback_only_on_provider_auth_failure(
         assert trace["attempts"][0]["cost_usd"] == 0
 
 
+def google_quota_error(*quotas):
+    return {
+        "status": "RESOURCE_EXHAUSTED",
+        "details": [
+            {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                "violations": [{"quotaId": quota} for quota in quotas],
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "quota", ["GenerateRequestsPerDayPerProjectPerModel", "GenerateRequests-FreeTier"]
+)
+def test_strong_google_quota_exhaustion_falls_back_until_reset(
+    store, monkeypatch, quota
+):
+    config = setup(store, monkeypatch, 2, provider_ids=("google", "nebius"))
+    store.replace_models(
+        "google",
+        [
+            strong_row("google", "gemini-3.1-pro-preview", False),
+            strong_row("google", "gemini-3.8-flash", False),
+        ],
+    )
+    calls = []
+
+    def handler(request):
+        model = json.loads(request.content)["model"]
+        calls.append(model)
+        if request.url.host == "google.test" and len(calls) == 1:
+            return httpx.Response(
+                429,
+                json=[
+                    {
+                        "error": google_quota_error(
+                            "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
+                            quota,
+                        )
+                    }
+                ],
+            )
+        return httpx.Response(200, json=reply())
+
+    async def scenario():
+        clock = 100.0
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            gateway = Gateway(store, client, config, clock=lambda: clock)
+            for expected in ("nebius", "nebius", "google"):
+                _, status, headers = await gateway.complete(STRONG_REQUEST)
+                assert status == 200 and headers["X-Provider-Used"] == expected
+                trace = store.trace(headers["X-Trace-Id"])
+                if len(calls) == 2:
+                    assert trace["attempts"][0]["http_status"] == 429
+                    assert "provider quota exhausted" in trace["attempts"][0]["reason"]
+                    reset = gateway.provider_quota_resets["google"]
+                    assert reset > clock
+                elif expected == "nebius":
+                    assert not trace["attempts"][0]["called"]
+                    clock = reset
+
+    asyncio.run(scenario())
+    assert calls == ["gemini-3.1-pro-preview", "chat", "chat", "gemini-3.1-pro-preview"]
+
+
+def test_google_quota_window_ends_at_midnight_pacific_across_dst():
+    payload = {"error": google_quota_error("GenerateRequestsPerDay")}
+    assert (
+        google_quota_window(payload, datetime(2026, 11, 1, 7, tzinfo=UTC)) == 25 * 3600
+    )
+
+
 def test_strong_429_allows_one_more_catalog_attempt(store, monkeypatch):
     config = setup(store, monkeypatch, 2, provider_ids=("google", "nebius"))
     store.replace_models(
@@ -433,7 +513,14 @@ def test_strong_429_allows_one_more_catalog_attempt(store, monkeypatch):
         if model.startswith("model-"):
             return httpx.Response(
                 429,
-                json={"error": {"message": "rate-limited " + model}},
+                json={
+                    "error": {
+                        "message": "rate-limited " + model,
+                        **google_quota_error(
+                            "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+                        ),
+                    }
+                },
             )
         return httpx.Response(200, json=reply())
 

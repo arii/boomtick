@@ -130,6 +130,9 @@ does not fall back to a different model after a timeout.
 If a provider rejects the credentials or reports a key spend cap, a strong route
 skips that provider for the rest of the request. Invalid requests still fail
 without trying another provider.
+When Google reports an exhausted daily or free-tier quota, strong routes skip
+Google until the next midnight Pacific and try the next eligible provider.
+Per-minute rate limits still use the existing bounded retry.
 
 Before calling, the gateway checks credentials (recording missing env names),
 privacy, synced chat modality, requested model, tools, JSON/JSON-schema

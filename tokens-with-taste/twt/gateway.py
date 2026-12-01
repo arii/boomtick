@@ -6,10 +6,11 @@ import time
 import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from ipaddress import ip_address
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import FastAPI, Request
@@ -222,6 +223,38 @@ def upstream_cooldown(response, payload, openrouter=False):
             if reset is not None:
                 delay = max(delay, reset)
     return min(delay, COOLDOWN_TTL_MAX_SECONDS)
+
+
+def google_quota_window(payload, now):
+    error = payload.get("error")
+    if not isinstance(error, dict) or error.get("status") != "RESOURCE_EXHAUSTED":
+        return None
+    details = error.get("details")
+    for detail in details if isinstance(details, list) else ():
+        if not isinstance(detail, dict) or detail.get("@type") != (
+            "type.googleapis.com/google.rpc.QuotaFailure"
+        ):
+            continue
+        violations = detail.get("violations")
+        for violation in violations if isinstance(violations, list) else ():
+            if not isinstance(violation, dict):
+                continue
+            quota = re.sub(
+                r"[^a-z]",
+                "",
+                f"{violation.get('quotaId')} {violation.get('quotaMetric')}".lower(),
+            )
+            if (
+                "perday" in quota
+                or "daily" in quota
+                or ("freetier" in quota and "perminute" not in quota)
+            ):
+                pacific = now.astimezone(ZoneInfo("America/Los_Angeles"))
+                reset = (pacific + timedelta(days=1)).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+                return (reset.astimezone(UTC) - now).total_seconds()
+    return None
 
 
 TPM_LIMIT = re.compile(
@@ -652,6 +685,7 @@ class Gateway:
         # wait=True entries (429, transport) may sleep then retry; the
         # rest skip the model outright. Later deadlines win on overlap.
         self.cooldowns = {}
+        self.provider_quota_resets = {}
         # (provider, model) -> smallest estimated size upstream rejected with HTTP 413.
         self.too_large = {}
         # (provider, model) -> TPM limit Groq stated in an error body.
@@ -1103,6 +1137,13 @@ class Gateway:
             if provider["id"] in disabled_providers():
                 attempt["reason"] = "disabled by account policy"
                 continue
+            if (
+                strong_route
+                and self.provider_quota_resets.get(provider["id"], 0) > self.clock()
+            ):
+                attempt["reason"] = "upstream provider quota exhausted until reset"
+                hard_failure = True
+                continue
             missing_keys = missing(provider)
             if missing_keys:
                 absent.update(missing_keys)
@@ -1344,6 +1385,17 @@ class Gateway:
                     self.too_large[key] = min(self.too_large.get(key, size), size)
                     attempt["reason"] = "upstream HTTP 413 request too large"
                 if response.status_code == 429:
+                    if strong_route and provider["id"] == "google":
+                        window = google_quota_window(payload, datetime.now(UTC))
+                        if window is not None:
+                            self.provider_quota_resets[provider["id"]] = (
+                                self.clock() + window
+                            )
+                            attempt["reason"] = (
+                                "upstream HTTP 429: provider quota exhausted until reset"
+                            )
+                            hard_failure = True
+                            continue
                     upstream_rate_limited = True
                     cooldown = upstream_cooldown(
                         response, payload, provider["id"] == "openrouter"
