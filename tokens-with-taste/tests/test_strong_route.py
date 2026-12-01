@@ -103,6 +103,57 @@ def test_strong_uses_catalog_models_not_a_named_selection():
     ] == ["gemini-3.10-flash", "gemini-3.9-flash"]
 
 
+@pytest.mark.parametrize(
+    ("route", "phase", "expected"),
+    [
+        ("route:strong", None, "gemini-3.10-pro-preview"),
+        ("default", "google", "gemini-3.10-pro-preview"),
+        ("default", None, "gemini-4-flash"),
+    ],
+)
+def test_google_capability_before_price_for_strong_and_coding(
+    store, monkeypatch, route, phase, expected
+):
+    config = setup(store, monkeypatch, 1, provider_ids=["google"])
+    models = [
+        {
+            **strong_row("google", f"gemini-{variant}", False),
+            "input_price": price,
+            "output_price": price,
+        }
+        for variant, price in (
+            ("4-flash", 1e-7),
+            ("3.9-pro", 2e-7),
+            ("3.10-pro-preview", 2e-6),
+            ("3.10-pro-preview-alternate", 3e-6),
+        )
+    ]
+    store.replace_models("google", models)
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content)["model"])
+        return httpx.Response(200, json=reply())
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await Gateway(store, client, config).complete(
+                {
+                    "model": route,
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "max_tokens": 8192,
+                },
+                "standard",
+                None,
+                max_cost=1 if phase else None,
+                queue_phase=phase,
+            )
+
+    _, status, _ = asyncio.run(scenario())
+    assert status == 200
+    assert sent == [expected]
+
+
 def test_strong_paid_fallback_still_obeys_budget(store, monkeypatch):
     config = setup(store, monkeypatch, 1)
     config[0]["strong_model"] = "chat"
