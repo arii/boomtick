@@ -378,6 +378,46 @@ def test_strong_stops_on_model_refusal(store, monkeypatch):
     ] == [("nebius", "first-model")]
 
 
+@pytest.mark.parametrize(
+    ("status", "error", "falls_back"),
+    [
+        (401, {"status": "UNAUTHENTICATED"}, True),
+        (403, {"code": "invalid_api_key"}, True),
+        (403, {"metadata": {"limit_source": "openrouter_key_limit"}}, True),
+        (400, {"message": "invalid parameter"}, False),
+        (422, {"message": "invalid request body"}, False),
+    ],
+)
+def test_strong_fallback_only_on_provider_auth_failure(
+    store, monkeypatch, status, error, falls_back
+):
+    config = setup(store, monkeypatch, 2, provider_ids=("openrouter", "nebius"))
+    store.replace_models(
+        "openrouter",
+        [
+            strong_row("openrouter", "google/gemini-3.1-pro-preview", False),
+            strong_row("openrouter", "google/gemini-3.8-flash", False),
+        ],
+    )
+    calls = []
+
+    def handler(request):
+        calls.append((request.url.host, json.loads(request.content)["model"]))
+        if request.url.host == "openrouter.test":
+            return httpx.Response(status, json={"error": error})
+        return httpx.Response(200, json=reply())
+
+    _, status, headers = run(store, config, handler, body=STRONG_REQUEST)
+    assert status == (200 if falls_back else 502)
+    assert calls == [
+        ("openrouter.test", "google/gemini-3.1-pro-preview"),
+        *([("nebius.test", "chat")] if falls_back else []),
+    ]
+    trace = store.trace(headers["X-Trace-Id"])
+    if error.get("metadata"):
+        assert trace["attempts"][0]["cost_usd"] == 0
+
+
 def test_strong_429_allows_one_more_catalog_attempt(store, monkeypatch):
     config = setup(store, monkeypatch, 2, provider_ids=("google", "nebius"))
     store.replace_models(

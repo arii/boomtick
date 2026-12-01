@@ -127,6 +127,9 @@ The gateway's upstream HTTP timeout defaults to 120 seconds. Set
 `TWT_UPSTREAM_TIMEOUT_SECONDS` on the gateway to override it for all models.
 A strong route can retry a timed-out model once within the existing limits; it
 does not fall back to a different model after a timeout.
+If a provider rejects the credentials or reports a key spend cap, a strong route
+skips that provider for the rest of the request. Invalid requests still fail
+without trying another provider.
 
 Before calling, the gateway checks credentials (recording missing env names),
 privacy, synced chat modality, requested model, tools, JSON/JSON-schema

@@ -807,6 +807,10 @@ def test_route_stops_after_upstream_4xx(store, monkeypatch, route, status):
     payload, actual, headers = run(
         store, configuration, handler, {**REQUEST, "model": route}
     )
+    if route == "route:strong" and status == 401:
+        assert actual == 200
+        assert headers["X-Provider-Used"] == "p1"
+        return
     assert actual == 502 and f"upstream HTTP {status}" in payload["error"]["message"]
     (failed,) = store.trace(headers["X-Trace-Id"])["attempts"]
     assert failed["called"] and failed["http_status"] == status

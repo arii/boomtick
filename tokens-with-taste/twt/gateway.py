@@ -231,6 +231,7 @@ TRY_AGAIN = re.compile(r"try again in (?:(\d+)m)?(?:(\d+(?:\.\d+)?)(ms|s))?")
 
 
 KEY_LIMIT_COOLDOWN_SECONDS = 300
+KEY_LIMIT_REFUSAL = "upstream key limit: paid attempt refused at $0 cap"
 
 
 def refused_before_usage(payload):
@@ -244,7 +245,7 @@ def refused_before_usage(payload):
         isinstance(metadata, dict)
         and metadata.get("limit_source") == "openrouter_key_limit"
     ):
-        return "upstream key limit: paid attempt refused at $0 cap"
+        return KEY_LIMIT_REFUSAL
     message = error.get("message")
     if isinstance(message, str) and "do not have access to model" in message:
         return "upstream access denied: key has no access to model"
@@ -1432,6 +1433,28 @@ class Gateway:
                     if not attempt["reason"]:
                         prefix = "upstream" if routed else "non-retryable upstream"
                         attempt["reason"] = f"{prefix} HTTP {response.status_code}"
+                    error = payload.get("error")
+                    provider_auth_failed = response.status_code == 401 or (
+                        response.status_code == 403
+                        and (
+                            refusal == KEY_LIMIT_REFUSAL
+                            or (
+                                isinstance(error, dict)
+                                and (
+                                    error.get("status") == "UNAUTHENTICATED"
+                                    or error.get("code")
+                                    in (
+                                        "invalid_api_key",
+                                        "invalid_token",
+                                        "authentication_error",
+                                    )
+                                )
+                            )
+                        )
+                    )
+                    if strong_route and provider_auth_failed:
+                        pending = deque(p for p in pending if p["id"] != provider["id"])
+                        continue
                     if not routed:
                         response_payload = payload
                         trace["http_status"] = (
