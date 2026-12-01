@@ -170,7 +170,7 @@ def test_queue_free_phase_uses_only_zero_priced_candidates(store, monkeypatch):
         model = json.loads(request.content)["model"]
         called.append(model)
         if model == "a-26b":
-            raise httpx.ReadTimeout("no answer")
+            return httpx.Response(503, json={"error": "unavailable"})
         return httpx.Response(200, json=reply())
 
     response = queue_request(store, config, upstream, "free", 0)
@@ -178,7 +178,7 @@ def test_queue_free_phase_uses_only_zero_priced_candidates(store, monkeypatch):
     assert called == ["a-26b", "b-26b"]
     trace = store.trace(response.headers["X-Trace-Id"])
     assert trace["queue_phase"] == "free"
-    assert trace["attempts"][0]["reason"] == "timeout"
+    assert trace["attempts"][0]["reason"] == "upstream HTTP 503"
     assert trace["cost_usd"] == 0
 
 

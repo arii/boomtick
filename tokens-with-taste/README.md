@@ -123,6 +123,11 @@ remove separate browser-based access, or establish that a web adapter/login work
 providers, and otherwise follows the same filters. Unknown policy values are JSON `null`.
 Groq may retain reliability/abuse logs unless account ZDR is enabled.
 
+The gateway's upstream HTTP timeout defaults to 120 seconds. Set
+`TWT_UPSTREAM_TIMEOUT_SECONDS` on the gateway to override it for all models.
+A strong route can retry a timed-out model once within the existing limits; it
+does not fall back to a different model after a timeout.
+
 Before calling, the gateway checks credentials (recording missing env names),
 privacy, synced chat modality, requested model, tools, JSON/JSON-schema
 capability, budget, cooldown, then RPM. Unknown chat/tool/JSON support fails

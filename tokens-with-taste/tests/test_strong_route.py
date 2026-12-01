@@ -411,6 +411,77 @@ def test_strong_429_allows_one_more_catalog_attempt(store, monkeypatch):
     assert store.trace(headers["X-Trace-Id"])["model"] == "model-1"
 
 
+@pytest.mark.parametrize(
+    ("queue_phase", "max_cost", "retry_succeeds", "expected_calls", "status"),
+    [
+        (None, None, False, 2, 502),
+        ("google", 2.448, True, 2, 200),
+        ("google", 1.224, False, 1, 502),
+    ],
+)
+def test_strong_timeout_retries_same_model_only(
+    store, monkeypatch, queue_phase, max_cost, retry_succeeds, expected_calls, status
+):
+    config = setup(store, monkeypatch, 2, provider_ids=("google", "nebius"))
+    store.replace_models(
+        "google",
+        [
+            strong_row("google", "gemini-3.1-pro-preview", False),
+            strong_row("google", "gemini-3.8-flash", False),
+        ],
+    )
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content)["model"])
+        if retry_succeeds and len(sent) == 2:
+            return httpx.Response(200, json=reply())
+        raise httpx.ReadTimeout("test", request=request)
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await Gateway(store, client, config).complete(
+                {**STRONG_REQUEST, "max_tokens": 100},
+                max_cost=max_cost,
+                queue_phase=queue_phase,
+            )
+
+    payload, actual_status, headers = asyncio.run(scenario())
+    assert actual_status == status
+    assert sent == ["gemini-3.1-pro-preview"] * expected_calls
+    if not retry_succeeds:
+        assert "timeout" in payload["error"]["message"]
+    trace = store.trace(headers["X-Trace-Id"])
+    assert not trace["cost_complete"]
+    assert trace["cost_upper_bound_usd"] == pytest.approx(
+        1.274 if retry_succeeds else expected_calls * 1.224
+    )
+
+
+@pytest.mark.parametrize(("override", "expected"), [(None, 120), ("42.5", 42.5)])
+def test_gateway_upstream_timeout_setting(store, monkeypatch, override, expected):
+    if override is None:
+        monkeypatch.delenv("TWT_UPSTREAM_TIMEOUT_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("TWT_UPSTREAM_TIMEOUT_SECONDS", override)
+    client_cls = httpx.AsyncClient
+    timeouts = []
+
+    def client(*args, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        return client_cls(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+
+    async def scenario():
+        app = create_app(store=store, configuration=[])
+        async with app.router.lifespan_context(app):
+            pass
+
+    asyncio.run(scenario())
+    assert timeouts == [expected]
+
+
 def mixed_strong_config(store, monkeypatch):
     config = setup(store, monkeypatch, 3)
     for provider, name, free in zip(

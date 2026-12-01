@@ -1049,6 +1049,7 @@ class Gateway:
         rate_retry_sent = False
         waited = 0
         queue_attempted = defaultdict(set)
+        timeout_retry_model = None
         while not rate_retry_sent and (
             pending
             or (
@@ -1112,6 +1113,8 @@ class Gateway:
                 attempt["reason"] = "strict privacy excluded"
                 continue
             candidates = eligible_models(catalog, provider, body, queue_phase)
+            if timeout_retry_model is not None:
+                candidates = [m for m in candidates if m["id"] == timeout_retry_model]
             if not candidates:
                 attempt["reason"] = (
                     "no synced eligible chat model matching requested model/free-tier/tools/JSON capabilities; run twt sync"
@@ -1513,11 +1516,17 @@ class Gateway:
                 response_payload = payload
                 break
             except httpx.RequestError as error:
+                timed_out = isinstance(error, httpx.TimeoutException)
                 attempt["reason"] = (
-                    "timeout"
-                    if isinstance(error, httpx.TimeoutException)
-                    else "upstream connection error"
+                    "timeout" if timed_out else "upstream connection error"
                 )
+                if timed_out and strong_route:
+                    if timeout_retry_model is not None or rate_retry_sent:
+                        break
+                    timeout_retry_model = model["id"]
+                    pending.clear()
+                    pending.append(provider)
+                    continue
                 if model["free"]:
                     self.cool(key, 300, "transport failure cooldown", True)
                 if (
@@ -1625,7 +1634,6 @@ class Gateway:
 
 
 def create_app(store=None, client=None, configuration=None):
-    storage = store or Store()
     strong_configuration = (
         (
             configured_providers()
@@ -1636,13 +1644,19 @@ def create_app(store=None, client=None, configuration=None):
         else configuration
     )
     configuration = configured_providers() if configuration is None else configuration
-    http = client or httpx.AsyncClient(
-        timeout=30,
-        trust_env=not (
-            os.environ.get("TWT_OLLAMA_STRONG_MODEL")
-            or any("local_model" in p for p in configuration)
-        ),
-    )
+    http = client
+    if http is None:
+        timeout = float(os.environ.get("TWT_UPSTREAM_TIMEOUT_SECONDS", "120"))
+        if not 0 < timeout < float("inf"):
+            raise ValueError("TWT_UPSTREAM_TIMEOUT_SECONDS must be finite and positive")
+        http = httpx.AsyncClient(
+            timeout=timeout,
+            trust_env=not (
+                os.environ.get("TWT_OLLAMA_STRONG_MODEL")
+                or any("local_model" in p for p in configuration)
+            ),
+        )
+    storage = store or Store()
     gateway = Gateway(storage, http, configuration)
     gateway.strong_providers = strong_configuration
 
