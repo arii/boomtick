@@ -30,7 +30,8 @@ def test_receipts_reconcile_all_dispatched_attempts(
             payload["choices"][0]["message"]["content"] = ""
         if missing_usage and request.url.host == "p0.test":
             del payload["usage"]
-        return httpx.Response(200, json=payload)
+        status = 503 if outcome == "fallback" and rejected else 200
+        return httpx.Response(status, json=payload)
 
     _, status, headers = run(store, configuration, handler)
     trace = store.trace(headers["X-Trace-Id"])

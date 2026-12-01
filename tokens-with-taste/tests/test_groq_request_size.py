@@ -85,17 +85,17 @@ def test_actual_413_is_not_retried_for_that_size(store, monkeypatch):
     first, second, small = run_all(
         store, configuration, handler, [big(40000), big(40000), big(40)]
     )
-    assert first[1] == 200 and first[2]["X-Provider-Used"] == "other"
+    assert first[1] == 502
     attempts = store.trace(first[2]["X-Trace-Id"])["attempts"]
     assert (
         attempts[0]["called"]
         and attempts[0]["reason"] == "upstream HTTP 413 request too large"
     )
     # Same size: Groq is not called again. Smaller request: Groq is tried again.
-    assert hosts == ["groq.test", "other.test", "other.test", "groq.test", "other.test"]
+    assert hosts == ["groq.test", "other.test", "groq.test"]
     skipped = store.trace(second[2]["X-Trace-Id"])["attempts"][0]
     assert skipped["called"] is False and "HTTP 413" in skipped["reason"]
-    assert small[2]["X-Provider-Used"] == "other"
+    assert small[1] == 502
 
 
 TPM_413 = (
@@ -129,7 +129,7 @@ def test_413_body_limit_skips_larger_requests_before_sending(store, monkeypatch)
     _, bigger, _ = run_all(
         store, configuration, handler, [big(36000), big(80000), big(28000)]
     )
-    assert hosts == ["groq.test", "other.test", "other.test", "groq.test", "other.test"]
+    assert hosts == ["groq.test", "other.test", "groq.test"]
     skipped = store.trace(bigger[2]["X-Trace-Id"])["attempts"][0]
     assert skipped["called"] is False and "8000 TPM" in skipped["reason"]
 
@@ -147,7 +147,7 @@ def test_413_body_limit_skips_size_below_first_rejection(store, monkeypatch):
     # Rejected at ~20000 tokens (estimate), but Groq said the limit is 8000:
     # a ~12000 token request is below the first 413 yet must be skipped.
     run_all(store, configuration, handler, [big(80000), big(48000)])
-    assert hosts == ["groq.test", "other.test", "other.test"]
+    assert hosts == ["groq.test", "other.test"]
 
 
 def test_tpm_429_cools_groq_for_stated_wait(store, monkeypatch):

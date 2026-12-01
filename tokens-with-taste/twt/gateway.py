@@ -280,24 +280,6 @@ def estimate_request_tokens(body):
     return -(-chars // 4) + output
 
 
-def nebius_length_retry(request, model, prompt_tokens):
-    limits = {
-        key: request[key]
-        for key in ("max_tokens", "max_completion_tokens")
-        if key in request
-    }
-    context = model.get("context_length")
-    output_cap = model.get("max_output_tokens")
-    if not limits or any(
-        type(n) is not int or n <= 0 for n in (*limits.values(), context, output_cap)
-    ):
-        return None
-    old = max(limits.values())
-    prompt = max(prompt_tokens or 0, estimate_request_tokens(request) - old)
-    new = min(2 * old, output_cap, context - prompt)
-    return {key: new for key in limits} if new > old else None
-
-
 def coding_model(model, body, *, queue=False):
     model_id = model["id"].lower()
     if (
@@ -803,7 +785,7 @@ class Gateway:
             return entry[1], True
         return None
 
-    def _has_next_catalog_model(self, provider, ranked, trace, hallucinated):
+    def _has_next_catalog_model(self, provider, ranked, trace):
         # A refused model is skipped by its cooldown; try the next
         # eligible catalog model from the same provider, bounded.
         attempted = {
@@ -814,14 +796,10 @@ class Gateway:
         if len(attempted) >= STRONG_CANDIDATE_ATTEMPTS_PER_PROVIDER:
             return False
         return any(
-            (provider["id"], candidate["id"]) not in attempted
-            and (provider["id"], candidate["id"]) not in hallucinated
-            for candidate in ranked
+            (provider["id"], candidate["id"]) not in attempted for candidate in ranked
         )
 
-    async def reserve(
-        self, model, key, budget, remaining, *, defer_retry_after=False, retry_cost=None
-    ):
+    async def reserve(self, model, key, budget, remaining, *, defer_retry_after=False):
         waited = 0
         while True:
             async with self.lock:
@@ -829,7 +807,6 @@ class Gateway:
                     spent = self.store.spend_today()
                     if (
                         spent >= budget
-                        or (retry_cost is not None and spent + retry_cost > budget)
                         or model["input_price"] is None
                         or model["output_price"] is None
                     ):
@@ -1037,16 +1014,13 @@ class Gateway:
         rate_deadlines = []
         hard_failure = False
         names_models = set()
-        # Models that called a tool absent from this request's tools; the failure
-        # depends on this request's messages, so it never outlives the request.
-        hallucinated = set()
         replayed = False
+        upstream_rate_limited = False
+        rate_retry_sent = False
         waited = 0
-        length_retry = None
         queue_attempted = defaultdict(set)
-        while (
-            length_retry
-            or pending
+        while not rate_retry_sent and (
+            pending
             or (
                 routed
                 and not queue_phase
@@ -1066,7 +1040,7 @@ class Gateway:
                 }
                 trace["http_status"] = 499
                 break
-            if not pending and length_retry is None:
+            if not pending:
                 delay = min(
                     max(0, min(rate_deadlines) - self.clock()),
                     self.free_wait_seconds - waited,
@@ -1077,13 +1051,7 @@ class Gateway:
                 pending.extend(ordered)
                 replayed = True
                 continue
-            retrying_length = length_retry is not None
-            retry_limits = retry_cost = None
-            if retrying_length:
-                provider, retry_model, retry_limits, retry_cost = length_retry
-                length_retry = None
-            else:
-                provider = pending.popleft()
+            provider = pending.popleft()
             attempt = {
                 "provider": provider["id"],
                 "model": None,
@@ -1114,14 +1082,12 @@ class Gateway:
                 attempt["reason"] = "strict privacy excluded"
                 continue
             candidates = eligible_models(catalog, provider, body, queue_phase)
-            if retrying_length:
-                candidates = [m for m in candidates if m["id"] == retry_model]
             if not candidates:
                 attempt["reason"] = (
                     "no synced eligible chat model matching requested model/free-tier/tools/JSON capabilities; run twt sync"
                 )
                 continue
-            size = estimate_request_tokens({**body, **(retry_limits or {})})
+            size = estimate_request_tokens(body)
             ranked = sorted(candidates, key=model_rank)
             # Fall back only within the top model's free/paid class so a provider
             # ordered as free never reaches a paid model ahead of other free providers.
@@ -1154,13 +1120,9 @@ class Gateway:
             # provider must stay retryable after its cooldown lapses
             # (the rate-limit replay depends on it).
             untried_exists = any(
-                candidate["id"] not in attempted
-                and (provider["id"], candidate["id"]) not in hallucinated
-                for candidate in ranked
+                candidate["id"] not in attempted for candidate in ranked
             )
             for candidate in ranked:
-                if (provider["id"], candidate["id"]) in hallucinated:
-                    continue
                 if candidate["id"] in attempted and untried_exists:
                     continue
                 block = self.model_block(provider, candidate, size)
@@ -1182,7 +1144,7 @@ class Gateway:
                     attempt["reason"] = (
                         "no untried eligible queue model"
                         if queue_phase
-                        else "every model called a tool not in request.tools"
+                        else "no eligible model"
                     )
                 elif len(blocked) == 1:
                     attempt["reason"] = blocked[0][1][0]
@@ -1202,20 +1164,18 @@ class Gateway:
             # still works: with nothing untried left, selection falls back
             # to the tried model above.
             attempted.add(model["id"])
-            if queue_phase:
-                # Queue phases advance by candidate, regardless of how the last
-                # attempt failed. All attempts still share one request ceiling.
-                if len(attempted) < STRONG_CANDIDATE_ATTEMPTS_PER_PROVIDER and any(
-                    candidate["id"] not in attempted for candidate in ranked
-                ):
-                    pending.appendleft(provider)
+            if (
+                queue_phase
+                and len(attempted) < STRONG_CANDIDATE_ATTEMPTS_PER_PROVIDER
+                and any(candidate["id"] not in attempted for candidate in ranked)
+            ):
+                pending.appendleft(provider)
             reason, delay, reservation = await self.reserve(
                 model,
                 key,
                 budget,
                 0 if queue_phase else self.free_wait_seconds - waited,
                 defer_retry_after=routed,
-                retry_cost=retry_cost,
             )
             waited += delay
             if reason:
@@ -1255,7 +1215,7 @@ class Gateway:
                 and model["input_price"] == 0
                 and model["output_price"] == 0
             )
-            attempt["request"] = {**body, **(retry_limits or {}), "model": model["id"]}
+            attempt["request"] = {**body, "model": model["id"]}
             if google_history is not None:
                 attempt["request"]["messages"] = google_history
             attempt["request"].pop("provider_models", None)
@@ -1301,6 +1261,7 @@ class Gateway:
                             window.remove(reservation)
                     continue
             attempt["called"] = True
+            rate_retry_sent = upstream_rate_limited
             if free_model:
                 attempt["cost_usd"] = 0.0
             trace["provider"] = provider["id"]
@@ -1345,11 +1306,11 @@ class Gateway:
                 if details:
                     self.tpm_limits[key] = details[0]
                 if response.status_code == 413 and provider["id"] == "groq":
-                    # Size-specific, so never retried: remember the size and route on.
+                    # Keep the size limit for future requests.
                     self.too_large[key] = min(self.too_large.get(key, size), size)
                     attempt["reason"] = "upstream HTTP 413 request too large"
-                    continue
                 if response.status_code == 429:
+                    upstream_rate_limited = True
                     cooldown = upstream_cooldown(
                         response, payload, provider["id"] == "openrouter"
                     )
@@ -1376,9 +1337,7 @@ class Gateway:
                     if (
                         routed
                         and not queue_phase
-                        and self._has_next_catalog_model(
-                            provider, ranked, trace, hallucinated
-                        )
+                        and self._has_next_catalog_model(provider, ranked, trace)
                     ):
                         pending.appendleft(provider)
                     continue
@@ -1387,113 +1346,56 @@ class Gateway:
                     continue
                 if response.status_code == 410:
                     self.store.retire_model(*key)
-                if response.status_code in MODEL_UNAVAILABLE_STATUSES:
+                if response.status_code in MODEL_REFUSAL_STATUSES:
                     self.cool(
                         key,
                         MODEL_UNAVAILABLE_COOLDOWN_SECONDS,
                         "model unavailable cooldown",
                         False,
                     )
-                    attempt["reason"] = (
-                        f"upstream model unavailable (HTTP {response.status_code})"
-                    )
-                    if (
-                        routed
-                        and not queue_phase
-                        and self._has_next_catalog_model(
-                            provider, ranked, trace, hallucinated
+                    if response.status_code in MODEL_UNAVAILABLE_STATUSES:
+                        attempt["reason"] = (
+                            f"upstream model unavailable (HTTP {response.status_code})"
                         )
-                    ):
-                        pending.appendleft(provider)
-                    continue
-                if response.status_code == 402 or payment_required(payload):
-                    attempt["reason"] = (
-                        f"upstream payment required (HTTP {response.status_code})"
-                    )
-                    continue
                 refusal = refused_before_usage(payload)
                 if response.status_code == 403 and refusal is not None:
                     attempt["cost_usd"] = 0.0
                     attempt["refused_before_usage"] = True
-                    attempt["reason"] = refusal
                     self.cool(
                         key,
                         KEY_LIMIT_COOLDOWN_SECONDS,
                         "paid attempt refused at $0 cap",
                         False,
                     )
-                    if routed:
-                        self.cool(
-                            key,
-                            MODEL_UNAVAILABLE_COOLDOWN_SECONDS,
-                            "model unavailable cooldown",
-                            False,
-                        )
-                        if not queue_phase and self._has_next_catalog_model(
-                            provider, ranked, trace, hallucinated
-                        ):
-                            pending.appendleft(provider)
-                        continue
-                    response_payload = payload
-                    trace["http_status"] = response.status_code
-                    break
-                if (
+                    attempt["reason"] = f"upstream HTTP 403: {refusal}"
+                elif response.status_code == 402 or payment_required(payload):
+                    attempt["reason"] = (
+                        f"upstream payment required (HTTP {response.status_code})"
+                    )
+                elif (
                     provider["id"] == "google"
                     and response.status_code == 400
                     and google_signature_error(payload)
                 ):
                     attempt["reason"] = "upstream Google HTTP 400: thought_signature"
-                    continue
-                if (
+                elif (
                     routed
                     and provider["id"] == "groq"
                     and response.status_code == 400
                     and groq_tool_error(payload)
                 ):
-                    hallucinated.add(key)
                     attempt["reason"] = (
                         "upstream Groq HTTP 400: model called a tool not in request.tools"
                     )
-                    if not queue_phase and any(
-                        (provider["id"], m["id"]) not in hallucinated for m in ranked
-                    ):
-                        pending.appendleft(provider)
-                    continue
-                if response.status_code >= 400:
-                    if routed:
-                        attempt["reason"] = f"upstream HTTP {response.status_code}"
-                        if (
-                            response.status_code == 400
-                            and not queue_phase
-                            and trace["route"] == "route:strong"
-                        ):
-                            # A 400 on a strong request can be model-specific
-                            # (a non-chat catalog entry such as a music or
-                            # guard model rejecting a chat call) rather than
-                            # request-shaped. Advance within the provider,
-                            # bounded, like 429/403/404. Default requests keep
-                            # the one-shot 400 contract.
-                            if self._has_next_catalog_model(
-                                provider, ranked, trace, hallucinated
-                            ):
-                                pending.appendleft(provider)
-                        if response.status_code in MODEL_REFUSAL_STATUSES:
-                            self.cool(
-                                key,
-                                MODEL_UNAVAILABLE_COOLDOWN_SECONDS,
-                                "model unavailable cooldown",
-                                False,
-                            )
-                            if not queue_phase and self._has_next_catalog_model(
-                                provider, ranked, trace, hallucinated
-                            ):
-                                pending.appendleft(provider)
-                        continue
-                    attempt["reason"] = (
-                        f"non-retryable upstream HTTP {response.status_code}"
-                    )
-                    response_payload = payload
-                    trace["http_status"] = response.status_code
+                if response.status_code >= 400 or payment_required(payload):
+                    if not attempt["reason"]:
+                        prefix = "upstream" if routed else "non-retryable upstream"
+                        attempt["reason"] = f"{prefix} HTTP {response.status_code}"
+                    if not routed:
+                        response_payload = payload
+                        trace["http_status"] = (
+                            response.status_code if response.status_code >= 400 else 402
+                        )
                     break
                 if (
                     not isinstance(payload.get("choices"), list)
@@ -1505,12 +1407,12 @@ class Gateway:
                     )
                 ):
                     attempt["reason"] = "invalid upstream chat response"
-                    continue
+                    break
                 # Strip thought-block leaks from the live payload before
                 # judging it: Gemma-style models emit literal
                 # <thought>...</thought> text with no tool calls, which is
                 # unusable to a coding agent. Stripped thought-only turns
-                # fall into the empty branch below and advance.
+                # stop in the empty branch below.
                 for choice in payload["choices"]:
                     message = choice.get("message")
                     if not isinstance(message, dict):
@@ -1547,64 +1449,12 @@ class Gateway:
                             " before any visible output; raise max_tokens or lower"
                             " reasoning effort)"
                         )
-                    if (
-                        provider["id"] == "nebius"
-                        and not queue_phase
-                        and not retrying_length
-                        and response.status_code == 200
-                        and all(
-                            c.get("finish_reason") == "length"
-                            for c in payload["choices"]
-                        )
-                        and len(empty) == len(payload["choices"])
-                        and (
-                            limits := nebius_length_retry(
-                                attempt["request"], model, attempt["prompt_tokens"]
-                            )
-                        )
-                    ):
-                        cost = 0
-                        if budget is not None and not model["free"]:
-                            prior = [
-                                a["cost_usd"]
-                                if a["cost_usd"] is not None
-                                else a.get("cost_upper_bound_usd")
-                                for a in trace["attempts"]
-                                if a["called"] and a is not attempt
-                            ]
-                            bound = cost_upper_bound(
-                                {**attempt["request"], **limits}, model, attempt
-                            ).get("cost_upper_bound_usd")
-                            if (
-                                bound is None
-                                or None in prior
-                                or attempt["cost_usd"] is None
-                            ):
-                                cost = float("inf")
-                            else:
-                                cost = sum(prior) + attempt["cost_usd"] + bound
-                        length_retry = provider, model["id"], limits, cost
-                    elif (
-                        routed
-                        and not queue_phase
-                        and self._has_next_catalog_model(
-                            provider, ranked, trace, hallucinated
-                        )
-                    ):
-                        pending.appendleft(provider)
-                    continue
+                    break
                 if routed and unoffered_tool_names(body, payload):
-                    # Same handling as Groq's own 400 for this (#1447), for providers that
-                    # return the bad call with HTTP 200. The attempt keeps its cost.
-                    hallucinated.add(key)
                     attempt["reason"] = (
                         "upstream HTTP 200: model called a tool not in request.tools"
                     )
-                    if not queue_phase and any(
-                        (provider["id"], m["id"]) not in hallucinated for m in ranked
-                    ):
-                        pending.appendleft(provider)
-                    continue
+                    break
                 normalize_tool_arguments(payload)
                 bound_tool_calls(payload)
                 attempt["reason"] = "success"
@@ -1635,9 +1485,7 @@ class Gateway:
                 if (
                     routed
                     and not queue_phase
-                    and self._has_next_catalog_model(
-                        provider, ranked, trace, hallucinated
-                    )
+                    and self._has_next_catalog_model(provider, ranked, trace)
                 ):
                     pending.appendleft(provider)
             finally:

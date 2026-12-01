@@ -139,9 +139,7 @@ def test_concurrent_trace_id_is_reserved_before_upstream_dispatch(store, monkeyp
 def test_disconnected_client_stops_routed_fallback(store, monkeypatch, during_wait):
     configuration = free_first(store, monkeypatch)
     if during_wait:
-        second = next(model for model in store.models() if model["provider"] == "p1")
-        second.update(free=True, input_price=0, output_price=0)
-        store.replace_models("p1", [second])
+        monkeypatch.delenv("TEST_KEY_1")
     gone = [False]
     calls = []
     clock = [100.0]
@@ -171,7 +169,7 @@ def test_disconnected_client_stops_routed_fallback(store, monkeypatch, during_wa
             assert store.trace(headers["X-Trace-Id"])["cost_complete"]
 
     asyncio.run(scenario())
-    assert calls == (["p0.test", "p1.test"] if during_wait else ["p0.test"])
+    assert calls == ["p0.test"]
 
 
 @pytest.mark.parametrize(
