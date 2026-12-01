@@ -250,15 +250,6 @@ def provider_rejection(status, payload):
         for value in signals
     ):
         return "HTTP 403 authentication"
-    if status == 429:
-        details = error.get("details")
-        for detail in details if isinstance(details, list) else []:
-            violations = detail.get("violations") if isinstance(detail, dict) else None
-            for violation in violations if isinstance(violations, list) else []:
-                if isinstance(violation, dict):
-                    signals.append(str(violation.get("quotaId", "")).lower())
-        if any("daily" in value or "perday" in value for value in signals):
-            return "HTTP 429 daily quota"
     return None
 
 
@@ -314,8 +305,7 @@ def settle_trace_cost(trace):
     return called
 
 
-def provider_retry_at(response, payload):
-    current = time.time()
+def provider_retry_at(response, payload, current):
     if response.headers.get("Retry-After") is not None:
         return current + retry_seconds(response.headers["Retry-After"], default=86400)
     error = payload.get("error")
@@ -647,7 +637,7 @@ class Gateway:
             if (
                 provider_id in disabled
                 or missing(provider)
-                or self.store.provider_cooldown(provider_id)
+                or self.store.provider_cooldown(provider_id, self.cooldown_time())
                 or (
                     privacy == "strict"
                     and (
@@ -884,7 +874,9 @@ class Gateway:
             }
             if not strong:
                 trace["attempts"].append(attempt)
-            if blocked_provider := self.store.provider_cooldown(provider["id"]):
+            if blocked_provider := self.store.provider_cooldown(
+                provider["id"], self.cooldown_time()
+            ):
                 attempt["reason"] = f"provider cooldown: {blocked_provider['reason']}"
                 continue
             if provider["id"] in disabled_providers():
@@ -1154,8 +1146,12 @@ class Gateway:
                     )
                     settle_refusal(attempt)
                     if reason := provider_rejection(response.status_code, payload):
+                        current = self.cooldown_time()
                         self.store.cool_provider(
-                            provider["id"], provider_retry_at(response, payload), reason
+                            provider["id"],
+                            current,
+                            provider_retry_at(response, payload, current),
+                            reason,
                         )
                         attempt["reason"] = f"provider cooldown: {reason}"
                     if response.status_code == 429:
@@ -1257,7 +1253,13 @@ class Gateway:
                     if isinstance(error, httpx.TimeoutException)
                     else "upstream connection error"
                 )
-                self.cool(key, 300, "transport failure cooldown", True)
+                if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
+                    current = self.cooldown_time()
+                    self.store.cool_provider(
+                        provider["id"], current, current + 300, attempt["reason"]
+                    )
+                else:
+                    self.cool(key, 300, "transport failure cooldown", True)
             finally:
                 if attempt["http_status"] != 429:
                     hard_failure = True

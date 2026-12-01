@@ -23,6 +23,7 @@ def test_free_transport_failure_cools_down_then_recovers(
     configuration = (
         free_first(store, monkeypatch) if free else setup(store, monkeypatch)
     )
+    can_wait = free and error_type is httpx.ReadTimeout
     clock = [100.0]
     calls = []
     sleeps = []
@@ -52,21 +53,26 @@ def test_free_transport_failure_cools_down_then_recovers(
             assert headers["X-Provider-Used"] == "p1"
             skipped = store.trace(headers["X-Trace-Id"])["attempts"][0]
             assert skipped["called"] is False
-            assert skipped["reason"] == "transport failure cooldown"
+            assert skipped["reason"] == (
+                "provider cooldown: upstream connection error"
+                if error_type is httpx.ConnectError
+                else "transport failure cooldown"
+            )
             clock[0] += recovery_elapsed
             _, status, headers = await gateway.complete(REQUEST)
-            expected = "p1" if not free and recovery_elapsed < 300 else "p0"
+            expected = "p1" if not can_wait and recovery_elapsed < 300 else "p0"
             assert status == 200 and headers["X-Provider-Used"] == expected
-            assert float(headers["X-Cost-Usd"]) == pytest.approx(0 if free else 0.05)
+            expected_cost = 0 if free and expected == "p0" else 0.05
+            assert float(headers["X-Cost-Usd"]) == pytest.approx(expected_cost)
 
     asyncio.run(scenario())
     assert calls == [
         "p0.test",
         "p1.test",
         "p1.test",
-        "p1.test" if not free and recovery_elapsed < 300 else "p0.test",
+        "p1.test" if not can_wait and recovery_elapsed < 300 else "p0.test",
     ]
-    assert sleeps == ([50] if free and recovery_elapsed == 250 else [])
+    assert sleeps == ([50] if can_wait and recovery_elapsed == 250 else [])
 
 
 def test_local_free_rpm_wait_does_not_spend_paid(store, monkeypatch):

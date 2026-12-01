@@ -55,20 +55,20 @@ class Store:
                 [(provider, m["id"], json.dumps(m)) for m in models],
             )
 
-    def provider_cooldown(self, provider):
+    def provider_cooldown(self, provider, current):
         return self.db.execute(
             "SELECT reason, retry_at FROM provider_cooldowns WHERE provider=? AND retry_at>?",
-            (provider, time.time()),
+            (provider, current),
         ).fetchone()
 
-    def cool_provider(self, provider, retry_at, reason):
+    def cool_provider(self, provider, rejected_at, retry_at, reason):
         with self.db:
             self.db.execute(
                 """INSERT INTO provider_cooldowns VALUES (?, ?, ?, ?)
                 ON CONFLICT(provider) DO UPDATE SET rejected_at=excluded.rejected_at,
                     retry_at=excluded.retry_at, reason=excluded.reason
                 WHERE excluded.retry_at > provider_cooldowns.retry_at""",
-                (provider, time.time(), retry_at, reason),
+                (provider, rejected_at, retry_at, reason),
             )
 
     def model_cooldown(self, provider, model, current=None):

@@ -154,6 +154,43 @@ def google_setup(store, monkeypatch):
     return setup(store, monkeypatch, provider_ids=("google", "groq"))
 
 
+def test_google_daily_quota_only_cools_the_selected_model(store, monkeypatch):
+    configuration = setup(store, monkeypatch, count=1, provider_ids=("google",))
+    primary = store.models()[0]
+    store.replace_models(
+        "google", [primary, {**primary, "id": "other", "context_length": 80000}]
+    )
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content)["model"])
+        if len(requests) == 1:
+            quota = {"details": [{"violations": [{"quotaId": "RequestsPerDay"}]}]}
+            return httpx.Response(429, json={"error": quota})
+        return httpx.Response(200, json=reply())
+
+    async def scenario():
+        clock = Clock(0)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            gateway = Gateway(store, client, configuration, clock=lambda: clock[0])
+            body = {**REQUEST, "model": "route:strong"}
+            for expected in (502, 200, 200):
+                _, status, headers = await gateway.complete(body)
+                assert status == expected
+                trace = store.trace(headers["X-Trace-Id"])
+                assert len(trace["attempts"]) == 1 and trace["attempts"][0]["called"]
+                assert trace["attempts"][0]["http_status"] == (
+                    429 if expected == 502 else 200
+                )
+                assert (
+                    store.provider_cooldown("google", gateway.cooldown_time()) is None
+                )
+                clock[0] += MIN_FAILURE_COOLDOWN_SECONDS / 2 + 1
+
+    asyncio.run(scenario())
+    assert requests == ["chat", "other", "chat"]
+
+
 def test_list_wrapped_google_503_keeps_error_and_is_overload(store, monkeypatch):
     """Behavior change: Google's [{"error": ...}] body is normalized to the error object."""
     configuration = google_setup(store, monkeypatch)
