@@ -362,14 +362,21 @@ async def sync(store, client=None, configuration=None):
                         f"{provider['id']}: FAILED model listing; cached rows retained"
                     )
                     continue
-            if listed:
+            if listed and provider["id"] != "google":
                 # Only a live provider listing can reinstate a model retired by an HTTP 410.
                 store.unretire_models(provider["id"], [row["id"] for row in rows])
+            # Google lists models even after inference rejects them for this account.
             retired = store.retired_models(provider["id"])
             models = [
                 normalize(provider, row, prices, router)
                 for row in rows
-                if row["id"] not in retired and not row["id"].endswith(":batch")
+                if (
+                    row["id"].removeprefix("models/")
+                    if provider["id"] == "google"
+                    else row["id"]
+                )
+                not in retired
+                and not row["id"].endswith(":batch")
             ]
             store.replace_models(provider["id"], models)
             messages.append(f"{provider['id']}: synced {len(models)} models")

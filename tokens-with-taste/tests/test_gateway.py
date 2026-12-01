@@ -432,6 +432,35 @@ def test_unavailable_model_is_temporarily_skipped(store, monkeypatch, upstream_s
     assert skipped["reason"] == "model unavailable cooldown"
 
 
+def test_google_account_model_retirement_removes_model(store, monkeypatch):
+    configuration = setup(store, monkeypatch, count=1, provider_ids=["google"])
+    sent = []
+
+    def handler(request):
+        sent.append(request.url.path)
+        return httpx.Response(
+            404,
+            json=[
+                {
+                    "error": {
+                        "code": 404,
+                        "message": "This model models/chat is no longer available to new users.",
+                        "status": "NOT_FOUND",
+                    }
+                }
+            ],
+        )
+
+    _, status, headers = run(store, configuration, handler)
+    assert status == 502
+    assert store.retired_models("google") == {"chat"}
+    assert store.models() == []
+    trace = store.trace(headers["X-Trace-Id"])
+    assert not trace["cost_complete"] and trace["cost_usd"] is None
+    run(store, configuration, handler)
+    assert sent == ["/v1/chat/completions"]
+
+
 def two_free_models(store, monkeypatch, overrides=None):
     overrides = overrides or {}
     configuration = setup(store, monkeypatch, count=1)

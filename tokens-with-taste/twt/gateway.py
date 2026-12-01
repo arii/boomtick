@@ -1374,7 +1374,15 @@ class Gateway:
                 if response.status_code >= 500:
                     attempt["reason"] = f"upstream HTTP {response.status_code}"
                     continue
-                if response.status_code == 410:
+                model_not_found = (
+                    response.status_code == 404
+                    and provider["id"] == "google"
+                    and isinstance(error := payload.get("error"), dict)
+                    and error.get("status") == "NOT_FOUND"
+                    and f"models/{model['id']} " in str(error.get("message", ""))
+                    and "no longer available" in str(error.get("message", ""))
+                )
+                if response.status_code == 410 or model_not_found:
                     self.store.retire_model(*key)
                 if response.status_code in MODEL_REFUSAL_STATUSES:
                     self.cool(

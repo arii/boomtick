@@ -48,7 +48,7 @@ class Store:
             )
 
     def retire_model(self, provider, model_id):
-        """Record an upstream HTTP 410 so syncs keep the model out of the catalog."""
+        """Record an upstream model retirement so syncs keep it out of the catalog."""
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO retired_models VALUES (?, ?, ?)",
