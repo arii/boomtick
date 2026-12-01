@@ -127,9 +127,10 @@ The gateway's upstream HTTP timeout defaults to 120 seconds. Set
 `TWT_UPSTREAM_TIMEOUT_SECONDS` on the gateway to override it for all models.
 A strong route can retry a timed-out model once within the existing limits; it
 does not fall back to a different model after a timeout.
-If a provider rejects the credentials or reports a key spend cap, a strong route
-skips that provider for the rest of the request. Invalid requests still fail
-without trying another provider.
+If a provider rejects the credentials, reports a key spend cap, or returns
+HTTP 413 because the request exceeds its size or TPM limit, a strong route
+skips that provider for the rest of the request. Invalid requests such as
+HTTP 400 and 422 still fail without trying another provider.
 When Google reports an exhausted daily or free-tier quota, strong routes skip
 Google until the next midnight Pacific and try the next eligible provider.
 Per-minute rate limits still use the existing bounded retry.
@@ -368,9 +369,12 @@ entire service local-only.
 The strong profile tries the explicitly configured local model first,
 then prefers eligible paid Gemini Pro over Flash, newer numeric versions
 within a tier, and stable releases over previews of the same version.
-Price breaks capability ties. The Google coding phase uses the same ranking;
-the unphased default route remains price-first. Free catalog models are
-excluded from the strong profile so a weak free fallback can't burn a caller
+Within a provider, larger parameter counts advertised in catalog model IDs
+rank ahead of smaller or unknown counts, after Gemini tier and version
+preferences; price breaks capability ties. Coding candidates exclude
+safeguard, guard, nano and lite variants. The Google and Nebius coding phases
+use the same ranking; the unphased default route remains price-first. Free
+catalog models are excluded from the strong profile so a weak free fallback can't burn a caller
 budget without completing the work. A candidate that refuses, times
 out, or is not eligible is marked unavailable and the cascade moves
 to the next catalog candidate, bounded per provider; a tier reports

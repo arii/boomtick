@@ -161,6 +161,53 @@ def test_google_capability_before_price_for_strong_and_coding(
     assert sent == [expected]
 
 
+@pytest.mark.parametrize(
+    ("route", "phase", "expected"),
+    [
+        ("route:strong", None, "vendor/coder-120b"),
+        ("default", "nebius", "vendor/coder-120b"),
+        ("default", None, "vendor/coder-27b"),
+    ],
+)
+def test_coding_uses_parameter_size_before_price(
+    store, monkeypatch, route, phase, expected
+):
+    config = setup(store, monkeypatch, 1, provider_ids=["nebius"])
+    store.replace_models(
+        "nebius",
+        [
+            {
+                **strong_row("nebius", f"vendor/{name}", False),
+                "input_price": price,
+                "output_price": price,
+            }
+            for name, price in (
+                ("coder-27b", 1e-7),
+                ("coder-120b", 2e-7),
+                ("safeguard-200b", 3e-7),
+                ("prompt-guard-300b", 3e-7),
+                ("nano-400b", 3e-7),
+                ("lite-500b", 3e-7),
+            )
+        ],
+    )
+
+    async def scenario():
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json=reply())
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await Gateway(store, client, config).complete(
+                {**STRONG_REQUEST, "model": route, "max_tokens": 8192},
+                max_cost=1 if phase else None,
+                queue_phase=phase,
+            )
+
+    _, status, headers = asyncio.run(scenario())
+    assert status == 200
+    assert store.trace(headers["X-Trace-Id"])["model"] == expected
+
+
 def test_strong_paid_fallback_still_obeys_budget(store, monkeypatch):
     config = setup(store, monkeypatch, 1)
     config[0]["strong_model"] = "chat"
@@ -423,6 +470,46 @@ def test_strong_fallback_only_on_provider_auth_failure(
     trace = store.trace(headers["X-Trace-Id"])
     if error.get("metadata"):
         assert trace["attempts"][0]["cost_usd"] == 0
+
+
+@pytest.mark.parametrize(
+    ("provider", "error"),
+    [
+        (
+            "groq",
+            {
+                "code": "rate_limit_exceeded",
+                "message": "tokens per minute (TPM): Limit 2000",
+            },
+        ),
+        ("p0", {"message": "Request body too large"}),
+    ],
+)
+def test_strong_413_skips_provider_with_larger_request(
+    store, monkeypatch, provider, error
+):
+    config = setup(store, monkeypatch, 2, provider_ids=(provider, "nebius"))
+    store.replace_models(
+        provider,
+        [strong_row(provider, model, False) for model in ("first", "second")],
+    )
+    sent = []
+
+    def handler(request):
+        model = json.loads(request.content)["model"]
+        sent.append((request.url.host, model))
+        if request.url.host == f"{provider}.test":
+            return httpx.Response(413, json={"error": error})
+        return httpx.Response(200, json=reply())
+
+    _, status, headers = run(
+        store, config, handler, body={**STRONG_REQUEST, "max_tokens": 8192}
+    )
+    assert status == 200
+    assert sent == [(f"{provider}.test", "first"), ("nebius.test", "chat")]
+    failure = store.trace(headers["X-Trace-Id"])["attempts"][0]
+    assert failure["http_status"] == 413
+    assert failure["reason"] == "upstream HTTP 413 request too large"
 
 
 def google_quota_error(*quotas):

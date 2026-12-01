@@ -93,10 +93,11 @@ _PARAM_SIZE = re.compile(
     r"(?<![a-z0-9])(?:(\d+(?:\.\d+)?)b|(\d{2,3})m)(?![a-z0-9])", re.IGNORECASE
 )
 _SMALL_TIER = re.compile(
-    r"(?<![a-z0-9])(?:micro|tiny|mini|small|nano)(?![a-z0-9])", re.IGNORECASE
+    r"(?<![a-z0-9])(?:micro|tiny|mini|small)(?![a-z0-9])", re.IGNORECASE
 )
 _NON_CODING_VARIANT = re.compile(
-    r"(?<![a-z0-9])(?:lite|tts|image|live)(?![a-z0-9])", re.IGNORECASE
+    r"(?<![a-z0-9])(?:lite|tts|image|live|safeguard|guard|nano)(?![a-z0-9])",
+    re.IGNORECASE,
 )
 _GEMINI_VERSION = re.compile(r"(?:^|/)gemini-(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-|$)")
 _GEMINI_TIER = re.compile(r"(?:^|/)gemini-(?:(?:\d+\.)*\d+-)?(pro|flash)(?:-|$)")
@@ -128,6 +129,13 @@ def model_rank(model):
     )
 
 
+def parameter_billions(model_id):
+    return max(
+        (float(b) if b else float(m) / 1000 for b, m in _PARAM_SIZE.findall(model_id)),
+        default=0,
+    )
+
+
 def capability_rank(model):
     model_id = model["id"].lower()
     tier = _GEMINI_TIER.search(model_id)
@@ -136,6 +144,7 @@ def capability_rank(model):
         {"pro": 0, "flash": 1}.get(tier[1] if tier else "", 2),
         tuple(-int(part or 0) for part in version.groups()) if version else (0, 0, 0),
         "preview" in model_id.split("-"),
+        -parameter_billions(model_id),
     )
 
 
@@ -334,10 +343,8 @@ def coding_model(model, body, *, queue=False):
         or _NON_CODING_VARIANT.search(model_id)
     ):
         return False
-    sizes = [
-        float(b) if b else float(m) / 1000 for b, m in _PARAM_SIZE.findall(model_id)
-    ]
-    if (sizes and max(sizes) < 14) or (queue and _SMALL_TIER.search(model_id)):
+    size = parameter_billions(model_id)
+    if 0 < size < 14 or (queue and _SMALL_TIER.search(model_id)):
         return False
     output = model.get("max_output_tokens")
     requested = [
@@ -1053,7 +1060,7 @@ class Gateway:
         def candidate_rank(model):
             capability = (
                 capability_rank(model)
-                if strong_route or queue_phase == "google"
+                if strong_route or queue_phase in ("google", "nebius")
                 else ()
             )
             return (*capability, *model_rank(model))
@@ -1380,9 +1387,10 @@ class Gateway:
                 details = tpm_details(payload) if provider["id"] == "groq" else None
                 if details:
                     self.tpm_limits[key] = details[0]
-                if response.status_code == 413 and provider["id"] == "groq":
-                    # Keep the size limit for future requests.
-                    self.too_large[key] = min(self.too_large.get(key, size), size)
+                if response.status_code == 413:
+                    if provider["id"] == "groq":
+                        # Keep the size limit for future requests.
+                        self.too_large[key] = min(self.too_large.get(key, size), size)
                     attempt["reason"] = "upstream HTTP 413 request too large"
                 if response.status_code == 429:
                     if strong_route and provider["id"] == "google":
@@ -1504,7 +1512,9 @@ class Gateway:
                             )
                         )
                     )
-                    if strong_route and provider_auth_failed:
+                    if strong_route and (
+                        provider_auth_failed or response.status_code == 413
+                    ):
                         pending = deque(p for p in pending if p["id"] != provider["id"])
                         continue
                     if not routed:
