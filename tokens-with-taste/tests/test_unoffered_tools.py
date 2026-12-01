@@ -35,24 +35,18 @@ def calls_to(host_tools):
 
 
 @pytest.mark.parametrize("route", ["default", "route:default"])
-def test_routed_unoffered_tool_fails_attempt_keeps_cost_and_falls_back(
-    store, monkeypatch, route
-):
+def test_routed_unoffered_tool_stops_and_keeps_cost(store, monkeypatch, route):
     config = setup(store, monkeypatch)
     handler, seen = calls_to({("p0.test", "chat"): BAD, ("p1.test", "chat"): GOOD})
     payload, status, headers = run(store, config, handler, {**BODY, "model": route})
     trace = store.trace(headers["X-Trace-Id"])
-    assert status == 200
-    assert seen == [("p0.test", "chat"), ("p1.test", "chat")]
-    assert payload["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == (
-        "read_file"
-    )
-    first, second = trace["attempts"]
+    assert status == 502
+    assert seen == [("p0.test", "chat")]
+    assert REASON in payload["error"]["message"]
+    (first,) = trace["attempts"]
     assert first["called"] and first["reason"] == REASON
     assert first["cost_usd"] == pytest.approx(COST)
-    assert second["reason"] == "success"
-    assert trace["provider"] == "p1"
-    assert trace["cost_usd"] == pytest.approx(2 * COST)
+    assert trace["cost_usd"] == pytest.approx(COST)
 
 
 def test_valid_tool_name_passes_on_the_first_model(store, monkeypatch):
@@ -74,26 +68,28 @@ def test_explicit_model_request_is_returned_unchanged(store, monkeypatch):
     assert store.trace(headers["X-Trace-Id"])["attempts"][0]["reason"] == "success"
 
 
-def test_only_the_bad_model_is_skipped_within_its_provider(store, monkeypatch):
+def test_unoffered_tool_does_not_try_another_model_at_the_same_provider(
+    store, monkeypatch
+):
     config = setup(store, monkeypatch)
     model = next(m for m in store.models() if m["provider"] == "p0")
     store.replace_models("p0", [model, {**model, "id": "chat2", "input_price": 0.0011}])
     handler, seen = calls_to({("p0.test", "chat"): BAD, ("p0.test", "chat2"): GOOD})
     _, status, headers = run(store, config, handler, BODY)
-    assert status == 200
-    assert seen == [("p0.test", "chat"), ("p0.test", "chat2")]
+    assert status == 502
+    assert seen == [("p0.test", "chat")]
     assert store.trace(headers["X-Trace-Id"])["provider"] == "p0"
 
 
-def test_every_model_unoffered_fails_with_reasons_and_known_cost(store, monkeypatch):
+def test_unoffered_tool_is_a_terminal_failure_with_known_cost(store, monkeypatch):
     config = setup(store, monkeypatch)
     handler, seen = calls_to({("p0.test", "chat"): BAD, ("p1.test", "chat"): BAD})
     payload, status, headers = run(store, config, handler, BODY)
     trace = store.trace(headers["X-Trace-Id"])
-    assert status == 502 and len(seen) == 2
-    assert payload["error"]["message"].count("not in request.tools") == 2
+    assert status == 502 and len(seen) == 1
+    assert payload["error"]["message"].count("not in request.tools") == 1
     assert trace["cost_complete"] is True
-    assert trace["cost_usd"] == pytest.approx(2 * COST)
+    assert trace["cost_usd"] == pytest.approx(COST)
 
 
 def test_requests_without_tools_are_not_checked(store, monkeypatch):
@@ -104,14 +100,14 @@ def test_requests_without_tools_are_not_checked(store, monkeypatch):
     assert store.trace(headers["X-Trace-Id"])["attempts"][0]["reason"] == "success"
 
 
-def test_route_strong_unoffered_tool_falls_back(store, monkeypatch):
+def test_route_strong_unoffered_tool_stops(store, monkeypatch):
     config = setup(store, monkeypatch)
     handler, _seen = calls_to({("p0.test", "chat"): BAD, ("p1.test", "chat"): GOOD})
     _, status, headers = run(store, config, handler, {**BODY, "model": "route:strong"})
     trace = store.trace(headers["X-Trace-Id"])
-    assert status == 200 and trace["provider"] == "p1"
+    assert status == 502 and trace["provider"] == "p0"
     assert trace["attempts"][0]["reason"] == REASON
-    assert trace["cost_usd"] == pytest.approx(2 * COST)
+    assert trace["cost_usd"] == pytest.approx(COST)
 
 
 def test_one_unoffered_call_rejects_the_whole_mixed_response(store, monkeypatch):
@@ -129,9 +125,8 @@ def test_one_unoffered_call_rejects_the_whole_mixed_response(store, monkeypatch)
         return httpx.Response(200, json=reply(tool=GOOD))
 
     payload, status, headers = run(store, config, handler, BODY)
-    assert status == 200 and seen == ["p0.test", "p1.test"]
-    calls = payload["choices"][0]["message"]["tool_calls"]
-    assert [c["function"]["name"] for c in calls] == ["read_file"]
+    assert status == 502 and seen == ["p0.test"]
+    assert "choices" not in payload
     assert store.trace(headers["X-Trace-Id"])["attempts"][0]["reason"] == REASON
 
 
@@ -151,26 +146,32 @@ def test_receipt_keeps_the_rejected_attempts_cost(store, monkeypatch):
             return response, receipts.json()["receipts"][0]
 
     response, receipt = asyncio.run(scenario())
-    assert response.status_code == 200
+    assert response.status_code == 502
     assert receipt["cost_complete"] is True
-    assert receipt["cost_usd"] == pytest.approx(2 * COST)
-    assert receipt["prompt_tokens"] == 20 and receipt["completion_tokens"] == 40
+    assert receipt["cost_usd"] == pytest.approx(COST)
+    assert receipt["prompt_tokens"] == 10 and receipt["completion_tokens"] == 20
 
 
-def test_rejected_attempt_cost_counts_against_the_request_ceiling(store, monkeypatch):
+def test_transient_attempt_cost_counts_against_the_request_ceiling(store, monkeypatch):
     config = setup(store, monkeypatch)
     body = {**BODY, "max_tokens": 100}
     model = next(m for m in store.models() if m["provider"] == "p0")
     bound = cost_upper_bound({**body, "stream": False, "model": "chat"}, model)[
         "cost_upper_bound_usd"
     ]
-    handler, seen = calls_to({("p0.test", "chat"): BAD, ("p1.test", "chat"): GOOD})
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.host, json.loads(request.content)["model"]))
+        return httpx.Response(
+            503 if request.url.host == "p0.test" else 200, json=reply(tool=GOOD)
+        )
 
     async def scenario(ceiling):
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             return await Gateway(store, client, config).complete(body, max_cost=ceiling)
 
-    # The bad reply's 0.05 plus p1's worst case no longer fits: p1 is never sent.
+    # The transient failure's 0.05 plus p1's worst case no longer fits: p1 is never sent.
     _, status, headers = asyncio.run(scenario(bound + COST / 2))
     trace = store.trace(headers["X-Trace-Id"])
     assert status == 502 and seen == [("p0.test", "chat")]

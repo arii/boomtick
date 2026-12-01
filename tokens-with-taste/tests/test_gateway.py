@@ -320,7 +320,7 @@ def test_google_sessionless_unsigned_history_is_sent_as_text(store, monkeypatch)
         ],
     ],
 )
-def test_google_thought_signature_400_falls_through(store, monkeypatch, payload):
+def test_google_thought_signature_400_stops_routing(store, monkeypatch, payload):
     configuration = setup(store, monkeypatch, provider_ids=("google", "groq"))
 
     def handler(request):
@@ -329,16 +329,13 @@ def test_google_thought_signature_400_falls_through(store, monkeypatch, payload)
         return httpx.Response(200, json=reply())
 
     result, status, headers = run(store, configuration, handler)
-    assert status == 200 and result == reply() and headers["X-Provider-Used"] == "groq"
-    google, groq = store.trace(headers["X-Trace-Id"])["attempts"]
+    assert status == 502 and result["error"]["type"] == "no_provider_available"
+    (google,) = store.trace(headers["X-Trace-Id"])["attempts"]
     assert google["called"] and google["http_status"] == 400
     assert google["reason"] == "upstream Google HTTP 400: thought_signature"
-    assert groq["reason"] == "success"
 
 
-@pytest.mark.parametrize(
-    "failure", [402, 404, 410, 429, 500, 503, "timeout", "connection"]
-)
+@pytest.mark.parametrize("failure", [429, 500, 503, "timeout", "connection"])
 def test_failover(store, monkeypatch, failure):
     configuration = setup(store, monkeypatch)
     sent = []
@@ -394,7 +391,7 @@ def test_410_retires_model_so_it_stops_routing(store, monkeypatch):
 
     _, status, headers = asyncio.run(scenario())
     assert status == 200 and headers["X-Provider-Used"] == "p1"
-    assert sent == ["p0.test", "p1.test", "p1.test"]
+    assert sent == ["p0.test", "p1.test"]
     assert "p0" not in {m["provider"] for m in store.models()}
     assert store.retired_models("p0")
 
@@ -423,15 +420,13 @@ def test_unavailable_model_is_temporarily_skipped(store, monkeypatch, upstream_s
             return first, second, third
 
     first, second, third = asyncio.run(scenario())
-    assert sent == ["p0.test", "p1.test", "p1.test", "p0.test", "p1.test"]
-    for _, status, headers in (first, second, third):
-        assert status == 200
-        assert headers["X-Provider-Used"] == "p1"
+    assert sent == ["p0.test", "p1.test", "p0.test"]
+    assert first[1] == third[1] == 502
+    assert second[1] == 200 and second[2]["X-Provider-Used"] == "p1"
     trace = store.trace(first[2]["X-Trace-Id"])
-    failed, succeeded = trace["attempts"]
+    (failed,) = trace["attempts"]
     assert failed["called"] and failed["http_status"] == upstream_status
     assert failed["response"] == error
-    assert succeeded["reason"] == "success"
     skipped = store.trace(second[2]["X-Trace-Id"])["attempts"][0]
     assert not skipped["called"]
     assert skipped["reason"] == "model unavailable cooldown"
@@ -464,9 +459,7 @@ def two_free_models(store, monkeypatch, overrides=None):
     return configuration
 
 
-def test_provider_falls_back_to_next_model_when_top_model_is_unavailable(
-    store, monkeypatch
-):
+def test_provider_uses_next_model_only_on_a_later_request(store, monkeypatch):
     configuration = two_free_models(store, monkeypatch)
     sent = []
 
@@ -483,8 +476,8 @@ def test_provider_falls_back_to_next_model_when_top_model_is_unavailable(
             return await gateway.complete(REQUEST), await gateway.complete(REQUEST)
 
     first, second = asyncio.run(scenario())
-    assert sent == ["alpha", "beta", "beta"]
-    assert first[1] == 200 and first[2]["X-Provider-Used"] == "p0"
+    assert sent == ["alpha", "beta"]
+    assert first[1] == 502
     assert second[1] == 200 and second[2]["X-Provider-Used"] == "p0"
 
 
@@ -637,81 +630,38 @@ def test_empty_message_truncated_by_length_names_the_token_budget(store, monkeyp
         )
 
     payload, status, headers = run(store, configuration, handler)
-    assert status == 200 and payload == reply()
-    first, second = store.trace(headers["X-Trace-Id"])["attempts"]
+    assert status == 502 and "finish_reason length" in payload["error"]["message"]
+    (first,) = store.trace(headers["X-Trace-Id"])["attempts"]
     assert first["reason"].startswith(
         "upstream assistant message has no content, tool_calls or function_call"
     )
     assert "finish_reason length" in first["reason"]
     assert "max_tokens" in first["reason"]
-    assert second["reason"] == "success"
 
 
-@pytest.mark.parametrize(
-    "prompt,context,cap,budget,finish,expected,recover",
-    [
-        (3740, 262144, 262144, "5", "length", 16384, True),
-        (6863, 262144, 262144, "5", "length", 16384, False),
-        (22768, 32768, 12000, "5", "length", 10000, True),
-        (3740, 262144, 10000, "5", "length", 10000, True),
-        (24576, 32768, 262144, "5", "length", None, False),
-        (3740, 262144, 262144, "0.005", "length", None, False),
-        (3740, 262144, 262144, "5", "stop", None, False),
-    ],
-)
-def test_nebius_empty_length_retry(
-    store, monkeypatch, prompt, context, cap, budget, finish, expected, recover
-):
-    monkeypatch.setenv("TWT_DAILY_BUDGET_USD", budget)
+def test_nebius_empty_length_reply_keeps_cost_without_retry(store, monkeypatch):
     configuration = setup(store, monkeypatch, count=1, provider_ids=("nebius",))
-    model = store.models()[0]
-    model.update(
-        id="nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B",
-        input_price=0.00000006,
-        output_price=0.00000024,
-        context_length=context,
-        max_output_tokens=cap,
-    )
-    store.replace_models("nebius", [model])
     sent = []
 
     def handler(request):
-        sent.append(json.loads(request.content))
-        if recover and len(sent) == 2:
-            return httpx.Response(
-                200, json=reply(tool={"name": "edit", "arguments": "{}"})
-            )
-        payload = reply(prompt=prompt, completion=sent[-1]["max_tokens"], finish=finish)
+        sent.append(json.loads(request.content)["max_tokens"])
+        payload = reply(prompt=3740, completion=8192, finish="length")
         payload["choices"][0]["message"]["content"] = ""
         return httpx.Response(200, json=payload)
 
     payload, status, headers = run(
-        store,
-        configuration,
-        handler,
-        {**REQUEST, "model": "route:strong", "max_tokens": 8192},
+        store, configuration, handler, {**REQUEST, "max_tokens": 8192}
     )
-    assert [r["max_tokens"] for r in sent] == ([8192, expected] if expected else [8192])
-    assert {r["model"] for r in sent} == {model["id"]}
-    assert status == (200 if recover else 502)
-    if recover:
-        assert payload["choices"][0]["message"]["tool_calls"]
+    assert sent == [8192]
+    assert status == 502 and "finish_reason length" in payload["error"]["message"]
     trace = store.trace(headers["X-Trace-Id"])
-    called = [a for a in trace["attempts"] if a["called"]]
-    assert len(called) == len(sent)
-    assert trace["cost_usd"] == pytest.approx(sum(a["cost_usd"] for a in called))
-    assert called[0]["cost_usd"] == pytest.approx(
-        prompt * 0.00000006 + 8192 * 0.00000024
-    )
-    if budget == "0.005":
-        assert (
-            trace["attempts"][-1]["reason"]
-            == "daily budget reached or paid model price unknown"
-        )
+    (attempt,) = trace["attempts"]
+    assert attempt["cost_usd"] == pytest.approx(3740 * 0.001 + 8192 * 0.002)
+    assert trace["cost_usd"] == attempt["cost_usd"]
 
 
-@pytest.mark.parametrize("upstream_status", [200, 400, 403])
-def test_payment_required_error_body_falls_through(store, monkeypatch, upstream_status):
+@pytest.mark.parametrize("upstream_status", [200, 400, 402, 403])
+def test_payment_required_error_body_stops_routing(store, monkeypatch, upstream_status):
     configuration = setup(store, monkeypatch)
     error = {
         "error": {"code": "PAYMENT_METHOD_REQUIRED", "message": "Billing required"}
@@ -723,12 +673,11 @@ def test_payment_required_error_body_falls_through(store, monkeypatch, upstream_
         return httpx.Response(200, json=reply())
 
     payload, status, headers = run(store, configuration, handler)
-    assert status == 200 and payload == reply()
-    failed, succeeded = store.trace(headers["X-Trace-Id"])["attempts"]
+    assert status == 502 and "payment required" in payload["error"]["message"]
+    (failed,) = store.trace(headers["X-Trace-Id"])["attempts"]
     assert failed["called"] and failed["http_status"] == upstream_status
     assert failed["response"] == error
     assert "payment required" in failed["reason"]
-    assert succeeded["provider"] == "p1" and succeeded["reason"] == "success"
 
 
 @pytest.mark.parametrize(
@@ -744,21 +693,18 @@ def test_payment_required_error_body_falls_through(store, monkeypatch, upstream_
         [{"message": {"role": "assistant", "content": None, "function_call": {}}}],
     ],
 )
-@pytest.mark.parametrize("later_succeeds", [True, False])
-def test_empty_assistant_response_falls_through(
-    store, monkeypatch, choices, later_succeeds
-):
+def test_empty_assistant_response_stops_routing(store, monkeypatch, choices):
     configuration = setup(store, monkeypatch)
     invalid = {**reply(), "choices": choices}
     sent = []
 
     def handler(request):
         sent.append(request.url.host)
-        valid = request.url.host == "p1.test" and later_succeeds
+        valid = request.url.host == "p1.test"
         return httpx.Response(200, json=reply() if valid else invalid)
 
     payload, status, headers = run(store, configuration, handler)
-    assert sent == ["p0.test", "p1.test"]
+    assert sent == ["p0.test"]
     trace = store.trace(headers["X-Trace-Id"])
     reason = (
         "upstream assistant message has no content, tool_calls or function_call"
@@ -769,16 +715,10 @@ def test_empty_assistant_response_falls_through(
     assert trace["attempts"][0]["response"] == invalid
     assert all(a["called"] and a["http_status"] == 200 for a in trace["attempts"])
     assert trace["cost_complete"] is True
-    assert trace["cost_usd"] == pytest.approx(0.10)
-    if later_succeeds:
-        assert status == 200 and payload == reply()
-        assert headers["X-Provider-Used"] == "p1"
-        assert trace["attempts"][1]["reason"] == "success"
-    else:
-        assert status == 502
-        assert payload["error"]["type"] == "no_provider_available"
-        assert reason in payload["error"]["message"]
-        assert trace["attempts"][1]["reason"] == reason
+    assert trace["cost_usd"] == pytest.approx(0.05)
+    assert status == 502
+    assert payload["error"]["type"] == "no_provider_available"
+    assert reason in payload["error"]["message"]
 
 
 @pytest.mark.parametrize("content", [None, "", " \n"])
@@ -826,8 +766,8 @@ def test_pinned_model_non_retryable_error(store, monkeypatch, status):
 
 
 @pytest.mark.parametrize("route", ["default", "route:default", "route:strong"])
-@pytest.mark.parametrize("status", [400, 401, 403, 422])
-def test_route_continues_after_upstream_4xx(store, monkeypatch, route, status):
+@pytest.mark.parametrize("status", [400, 401, 403, 408, 422, 425])
+def test_route_stops_after_upstream_4xx(store, monkeypatch, route, status):
     configuration = setup(store, monkeypatch)
 
     def handler(request):
@@ -838,14 +778,13 @@ def test_route_continues_after_upstream_4xx(store, monkeypatch, route, status):
     payload, actual, headers = run(
         store, configuration, handler, {**REQUEST, "model": route}
     )
-    assert actual == 200 and payload == reply()
-    failed, succeeded = store.trace(headers["X-Trace-Id"])["attempts"]
+    assert actual == 502 and f"upstream HTTP {status}" in payload["error"]["message"]
+    (failed,) = store.trace(headers["X-Trace-Id"])["attempts"]
     assert failed["called"] and failed["http_status"] == status
     assert failed["reason"] == f"upstream HTTP {status}"
-    assert succeeded["provider"] == "p1" and succeeded["reason"] == "success"
 
 
-def test_route_continues_after_groq_rejects_unknown_tool(store, monkeypatch):
+def test_route_stops_when_groq_rejects_unknown_tool(store, monkeypatch):
     configuration = setup(store, monkeypatch, provider_ids=("groq", "cloudflare"))
     error = {
         "error": {
@@ -862,11 +801,11 @@ def test_route_continues_after_groq_rejects_unknown_tool(store, monkeypatch):
     _, status, headers = run(
         store, configuration, handler, {**REQUEST, "model": "route:default"}
     )
-    assert status == 200 and headers["X-Provider-Used"] == "cloudflare"
-    failed, succeeded = store.trace(headers["X-Trace-Id"])["attempts"]
+    assert status == 502
+    (failed,) = store.trace(headers["X-Trace-Id"])["attempts"]
     assert failed["called"] and failed["http_status"] == 400
     assert failed["response"] == error
-    assert succeeded["reason"] == "success"
+    assert failed["reason"] == HALLUCINATION_REASON
 
 
 HALLUCINATED_TOOL = {
@@ -915,7 +854,7 @@ def sent_models(sent, handler_for):
     return handler
 
 
-def test_groq_tool_hallucination_moves_to_next_groq_model(store, monkeypatch):
+def test_groq_tool_hallucination_stops_without_cooling_model(store, monkeypatch):
     configuration = groq_models(store, monkeypatch, ("groq", "cloudflare"))
     sent = []
     handler = sent_models(
@@ -935,16 +874,11 @@ def test_groq_tool_hallucination_moves_to_next_groq_model(store, monkeypatch):
             return gateway, first, second
 
     gateway, (_, status, headers), (_, second_status, _) = asyncio.run(scenario())
-    assert status == 200 and second_status == 200
-    assert sent == [("groq.test", "alpha"), ("groq.test", "beta")] + [
-        ("groq.test", "alpha"),
-        ("groq.test", "beta"),
-    ]
-    failed, succeeded = store.trace(headers["X-Trace-Id"])["attempts"]
+    assert status == second_status == 502
+    assert sent == [("groq.test", "alpha")] * 2
+    (failed,) = store.trace(headers["X-Trace-Id"])["attempts"]
     assert failed["model"] == "alpha" and failed["reason"] == HALLUCINATION_REASON
     assert failed["response"] == HALLUCINATED_TOOL and failed["cost_usd"] == 0.0
-    assert succeeded["model"] == "beta" and succeeded["reason"] == "success"
-    assert headers["X-Provider-Used"] == "groq"
     assert gateway.cooldowns == {}
 
 
@@ -969,16 +903,15 @@ def test_groq_tool_hallucination_list_wrapped_body_is_classified_the_same(
             return gateway, result
 
     gateway, (_, status, headers) = asyncio.run(scenario())
-    assert status == 200 and headers["X-Provider-Used"] == "groq"
-    assert sent == [("groq.test", "alpha"), ("groq.test", "beta")]
-    failed, succeeded = store.trace(headers["X-Trace-Id"])["attempts"]
+    assert status == 502
+    assert sent == [("groq.test", "alpha")]
+    (failed,) = store.trace(headers["X-Trace-Id"])["attempts"]
     assert failed["model"] == "alpha" and failed["reason"] == HALLUCINATION_REASON
     assert failed["response"] == HALLUCINATED_TOOL
-    assert succeeded["model"] == "beta" and succeeded["reason"] == "success"
     assert gateway.cooldowns == {}
 
 
-def test_groq_tool_hallucination_after_a_blocked_sibling_reaches_third_model(
+def test_groq_tool_hallucination_after_a_blocked_sibling_stops_before_third_model(
     store, monkeypatch
 ):
     configuration = groq_models(
@@ -1007,13 +940,12 @@ def test_groq_tool_hallucination_after_a_blocked_sibling_reaches_third_model(
             return gateway, blocked_until, result
 
     gateway, blocked_until, (_, status, headers) = asyncio.run(scenario())
-    assert status == 200 and headers["X-Provider-Used"] == "groq"
-    assert sent == [("groq.test", "beta"), ("groq.test", "gamma")]
+    assert status == 502
+    assert sent == [("groq.test", "beta")]
     attempts = store.trace(headers["X-Trace-Id"])["attempts"]
     # A pre-dispatch block of one sibling is skipped without its own attempt row.
     assert [(a["model"], a["reason"]) for a in attempts] == [
         ("beta", HALLUCINATION_REASON),
-        ("gamma", "success"),
     ]
     assert gateway.cooldowns == {
         ("groq", "alpha"): (blocked_until, "overload cooldown", False)
@@ -1021,7 +953,7 @@ def test_groq_tool_hallucination_after_a_blocked_sibling_reaches_third_model(
     assert len(gateway.cooldowns) == 1
 
 
-def test_groq_tool_hallucination_on_only_model_routes_to_next_provider(
+def test_groq_tool_hallucination_on_only_model_does_not_call_next_provider(
     store, monkeypatch
 ):
     configuration = groq_models(store, monkeypatch, ("groq", "cloudflare"), ("alpha",))
@@ -1037,13 +969,13 @@ def test_groq_tool_hallucination_on_only_model_routes_to_next_provider(
     _, status, headers = run(
         store, configuration, handler, {**REQUEST, "model": "route:default"}
     )
-    assert status == 200 and headers["X-Provider-Used"] == "cloudflare"
-    assert [host for host, _ in sent] == ["groq.test", "cloudflare.test"]
-    failed, _ = store.trace(headers["X-Trace-Id"])["attempts"]
+    assert status == 502
+    assert [host for host, _ in sent] == ["groq.test"]
+    (failed,) = store.trace(headers["X-Trace-Id"])["attempts"]
     assert failed["reason"] == HALLUCINATION_REASON
 
 
-def test_groq_tool_hallucination_on_every_model_is_hard_failure(store, monkeypatch):
+def test_groq_tool_hallucination_is_not_reported_as_rate_limiting(store, monkeypatch):
     configuration = groq_models(store, monkeypatch)
     sent = []
     handler = sent_models(
@@ -1052,11 +984,9 @@ def test_groq_tool_hallucination_on_every_model_is_hard_failure(store, monkeypat
     payload, status, _ = run(
         store, configuration, handler, {**REQUEST, "model": "route:default"}
     )
-    assert status == 502 and [model for _, model in sent] == ["alpha", "beta"]
+    assert status == 502 and [model for _, model in sent] == ["alpha"]
     assert payload["error"]["rate_limited_only"] is False
-    assert [a["reason"] for a in payload["error"]["attempts"]] == [
-        HALLUCINATION_REASON
-    ] * 2
+    assert [a["reason"] for a in payload["error"]["attempts"]] == [HALLUCINATION_REASON]
 
 
 @pytest.mark.parametrize(
@@ -1098,7 +1028,7 @@ def test_exact_model_groq_tool_hallucination_stays_non_retryable(store, monkeypa
     assert attempt["reason"] == "non-retryable upstream HTTP 400"
 
 
-def test_exhausted_route_returns_attempt_list(store, monkeypatch):
+def test_terminal_route_lists_only_the_dispatched_attempt(store, monkeypatch):
     configuration = setup(store, monkeypatch)
 
     def handler(request):
@@ -1113,7 +1043,6 @@ def test_exhausted_route_returns_attempt_list(store, monkeypatch):
         for a in attempts
     ] == [
         ("p0", "chat", True, 400, "upstream HTTP 400"),
-        ("p1", "chat", True, 422, "upstream HTTP 422"),
     ]
     assert store.trace(headers["X-Trace-Id"])["response"] == payload
 
@@ -1186,9 +1115,7 @@ def test_retry_after_values():
 
 
 @pytest.mark.parametrize("first_status", [429, 410])
-def test_routed_429_replays_only_after_rate_limit_only_exhaustion(
-    store, monkeypatch, first_status
-):
+def test_routed_429_never_sends_third_attempt(store, monkeypatch, first_status):
     configuration = setup(store, monkeypatch, count=3)
     monkeypatch.delenv("TEST_KEY_2")
     clock = [100.0]
@@ -1215,15 +1142,15 @@ def test_routed_429_replays_only_after_rate_limit_only_exhaustion(
             )
             return await gateway.complete(REQUEST)
 
-    payload, status, headers = asyncio.run(scenario())
+    payload, status, _ = asyncio.run(scenario())
+    assert sleeps == []
+    assert status == 502
     if first_status == 429:
-        assert sleeps == [3]
-        assert calls == ["p0.test", "p1.test", "p1.test"]
-        assert status == 200 and headers["X-Provider-Used"] == "p1"
-    else:
-        assert sleeps == []
         assert calls == ["p0.test", "p1.test"]
-        assert status == 502 and payload["error"]["rate_limited_only"] is False
+        assert payload["error"]["rate_limited_only"] is True
+    else:
+        assert calls == ["p0.test"]
+        assert payload["error"]["rate_limited_only"] is False
 
 
 @pytest.mark.parametrize("retry_after,expected_calls", [("2", 2), ("120", 1)])
@@ -1402,7 +1329,7 @@ def test_exhausted_upstreams_and_invalid_responses(store, monkeypatch, invalid):
         store, configuration, lambda r: httpx.Response(200 if invalid else 500, json={})
     )
     assert status == 502
-    assert len(store.trace(h["X-Trace-Id"])["attempts"]) == 2
+    assert len(store.trace(h["X-Trace-Id"])["attempts"]) == (1 if invalid else 2)
 
 
 def test_unknown_cost_not_zero(store, monkeypatch):

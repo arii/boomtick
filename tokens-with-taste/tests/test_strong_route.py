@@ -280,7 +280,7 @@ STRONG_REQUEST = {
 }
 
 
-def test_strong_falls_back_to_next_catalog_model_on_refusal(store, monkeypatch):
+def test_strong_stops_on_model_refusal(store, monkeypatch):
     config = setup(store, monkeypatch, 1, provider_ids=("nebius",))
     store.replace_models(
         "nebius",
@@ -316,18 +316,18 @@ def test_strong_falls_back_to_next_catalog_model_on_refusal(store, monkeypatch):
             "messages": [{"role": "user", "content": "hello"}],
         },
     )
-    assert status == 200
-    assert sent == ["first-model", "second-model"]
+    assert status == 502
+    assert sent == ["first-model"]
     trace = store.trace(headers["X-Trace-Id"])
-    assert trace["model"] == "second-model"
+    assert trace["model"] == "first-model"
     assert [
         (attempt["provider"], attempt["model"])
         for attempt in trace["attempts"]
         if attempt["called"]
-    ] == [("nebius", "first-model"), ("nebius", "second-model")]
+    ] == [("nebius", "first-model")]
 
 
-def test_strong_attempt_bound_per_provider(store, monkeypatch):
+def test_strong_429_allows_one_more_catalog_attempt(store, monkeypatch):
     config = setup(store, monkeypatch, 2, provider_ids=("google", "nebius"))
     store.replace_models(
         "google",
@@ -341,8 +341,8 @@ def test_strong_attempt_bound_per_provider(store, monkeypatch):
         sent.append(model)
         if model.startswith("model-"):
             return httpx.Response(
-                403,
-                json={"error": {"message": "You do not have access to model " + model}},
+                429,
+                json={"error": {"message": "rate-limited " + model}},
             )
         return httpx.Response(200, json=reply())
 
@@ -355,16 +355,9 @@ def test_strong_attempt_bound_per_provider(store, monkeypatch):
             "messages": [{"role": "user", "content": "hello"}],
         },
     )
-    assert status == 200
-    assert sent == [
-        "model-0",
-        "model-1",
-        "model-2",
-        "model-3",
-        "model-4",
-        "nebius-strong",
-    ]
-    assert store.trace(headers["X-Trace-Id"])["model"] == "nebius-strong"
+    assert status == 502
+    assert sent == ["model-0", "model-1"]
+    assert store.trace(headers["X-Trace-Id"])["model"] == "model-1"
 
 
 def mixed_strong_config(store, monkeypatch):

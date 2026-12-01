@@ -130,7 +130,7 @@ def test_free_transport_failure_cools_down_then_recovers(
     "retry_after,failures,expected,waits",
     [
         ("2", 1, "p0", [2]),
-        ("2", 2, "p1", [2]),
+        ("2", 2, "p0", [2]),
         ("120", 1, "p1", []),
         ("invalid", 1, "p0", [60]),
     ],
@@ -162,7 +162,7 @@ def test_rate_limited_free_model_before_paid_fallback(
                 store, client, configuration, clock=lambda: clock[0], sleep=sleep
             )
             _, status, headers = await gateway.complete({**REQUEST, "model": model})
-            assert status == 200
+            assert status == (502 if model == "chat" and failures == 2 else 200)
             assert headers["X-Provider-Used"] == expected
             trace = store.trace(headers["X-Trace-Id"])
             assert trace["cost_complete"]
@@ -177,6 +177,8 @@ def test_rate_limited_free_model_before_paid_fallback(
 
     asyncio.run(scenario())
     assert sleeps == waits
+    if model == "chat" and failures == 2:
+        assert calls == ["p0.test", "p0.test"]
 
 
 def test_local_free_rpm_wait_does_not_spend_paid(store, monkeypatch):

@@ -182,9 +182,9 @@ def test_queue_free_phase_uses_only_zero_priced_candidates(store, monkeypatch):
     assert trace["cost_usd"] == 0
 
 
-@pytest.mark.parametrize("ceiling, expected", [(0.05, 200), (0.0248, 502)])
-def test_queue_nebius_advances_past_billed_reasoning_only_reply(
-    store, monkeypatch, ceiling, expected
+@pytest.mark.parametrize("ceiling", [0.05, 0.0248])
+def test_queue_nebius_stops_after_billed_reasoning_only_reply(
+    store, monkeypatch, ceiling
 ):
     config = setup(store, monkeypatch, 2, ["groq", "nebius"])
     row = next(m for m in store.models() if m["provider"] == "nebius")
@@ -215,21 +215,15 @@ def test_queue_nebius_advances_past_billed_reasoning_only_reply(
         return httpx.Response(200, json=reply())
 
     response = queue_request(store, config, upstream, "nebius", ceiling)
-    assert response.status_code == expected
+    assert response.status_code == 502
     trace = store.trace(response.headers["X-Trace-Id"])
     assert trace["queue_phase"] == "nebius"
-    first, second = trace["attempts"]
+    (first,) = trace["attempts"]
     assert first["http_status"] == 200
     assert "no content" in first["reason"]
     assert first["cost_usd"] == pytest.approx(0.0005)
-    if expected == 200:
-        assert called == ["reasoner-30b", "coder-27b"]
-        assert second["reason"] == "success"
-        assert trace["cost_usd"] == pytest.approx(0.0015)
-    else:
-        assert called == ["reasoner-30b"]
-        assert second["reason"].startswith("request cost ceiling")
-        assert not second["called"]
+    assert called == ["reasoner-30b"]
+    assert trace["cost_usd"] == first["cost_usd"]
 
 
 def test_queue_google_phase_uses_only_paid_google_candidates(store, monkeypatch):
@@ -271,7 +265,7 @@ def test_queue_google_phase_uses_only_paid_google_candidates(store, monkeypatch)
     assert trace["queue_phase"] == "google"
 
 
-def test_queue_nebius_bounds_failed_candidates(store, monkeypatch):
+def test_queue_nebius_stops_on_first_invalid_response(store, monkeypatch):
     config = setup(store, monkeypatch, 1, ["nebius"])
     row = store.models()[0]
     store.replace_models("nebius", [{**row, "id": f"model-{n}-20b"} for n in range(8)])
@@ -283,7 +277,7 @@ def test_queue_nebius_bounds_failed_candidates(store, monkeypatch):
 
     response = queue_request(store, config, upstream, "nebius", 100)
     assert response.status_code == 502
-    assert called == [f"model-{n}-20b" for n in range(5)]
+    assert called == ["model-0-20b"]
 
 
 @pytest.mark.parametrize(
