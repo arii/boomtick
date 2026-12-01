@@ -19,15 +19,19 @@ keeps the legacy behavior (the --link URL doubles as the key) and warns.
 `update`/`claim` post under an existing key (from `new` or `read`).
 
 Writes go through the Form by default. With a Google Drive connection, set
-AGENT_LEDGER_SHEET_ID (or pass --sheet-id) to append the row directly to the
-response Sheet instead; the hook processes direct Sheet writes the same way.
+AGENT_LEDGER_SHEET_ID (or pass --sheet-id) and AGENT_LEDGER_TOKEN to append the
+row directly to the response Sheet through the Sheets API instead; the hook
+processes direct Sheet writes the same way.
 
-`read` is offline: it prints the last captured snapshot from the ledger store
-(AGENT_LEDGER_STORE, default /tmp/agent-ledger.jsonl; the ledger-hook exports
-there). Keys are exact; the store lags live state by the export cadence.
+`read` prints the live Sheet when AGENT_LEDGER_TOKEN and AGENT_LEDGER_SHEET_ID
+(or AGENT_LEDGER_FILE_ID) are set. Otherwise it prints the last captured
+snapshot from the ledger store (AGENT_LEDGER_STORE, default
+/tmp/agent-ledger.jsonl; the ledger-hook exports there). Keys are exact; the
+store lags live state by the export cadence.
 """
 
 import argparse
+import datetime
 import json
 import os
 import sys
@@ -37,15 +41,38 @@ import uuid
 
 FORM_URL = os.environ.get("AGENT_LEDGER_FORM_URL", "")
 SHEET_ID = os.environ.get("AGENT_LEDGER_SHEET_ID", "")
+FILE_ID = os.environ.get("AGENT_LEDGER_FILE_ID", "")
+TOKEN = os.environ.get("AGENT_LEDGER_TOKEN", "")
 STORE = os.environ.get("AGENT_LEDGER_STORE", "/tmp/agent-ledger.jsonl")
 
 # Form field entry ids (from the live form's formResponse target).
-F_SOURCE = "entry.1527017122"
+F_SOURCE = "entry.421540333"
 F_STATUS = "entry.910915240"
 F_ITEM = "entry.526880121"
 F_LINK = "entry.1391612799"
 
-STATUSES = ["Act", "Done", "Park", "Drop"]
+STATUSES = ["Act", "Later", "Needs Okay", "Done"]
+
+SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
+SHEET_RANGE = os.environ.get("AGENT_LEDGER_SHEET_RANGE", "A1")
+HEADER_RANGE = "A1:Z1"
+READ_RANGE = "A1:Z"
+
+# Response Sheet columns in Form order. Direct appends align to the live header
+# row by name; this order is the fallback when the header row is unreadable.
+SHEET_COLUMNS = ["Timestamp", "Agent / Source", "Status", "Item / Note", "Link"]
+
+HEADER_KEYS = {
+    "timestamp": "timestamp",
+    "agent / source": "source",
+    "agent/source": "source",
+    "source": "source",
+    "status": "status",
+    "item / note": "note",
+    "item/note": "note",
+    "note": "note",
+    "link": "link",
+}
 
 
 def post_row(form_url, source, note, status, link, dry_run=False):
@@ -64,23 +91,113 @@ def post_row(form_url, source, note, status, link, dry_run=False):
     return {"submitted": True, "form_url": form_url, "http_status": resp.status}
 
 
-def append_sheet_row(sheet_id, source, note, status, link, dry_run=False):
+def sheet_append_url(sheet_id, range_=SHEET_RANGE):
+    """Sheets API values.append URL for the response Sheet."""
+    return (
+        "%s/%s/values/%s:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS"
+        % (
+            SHEETS_API,
+            urllib.parse.quote(sheet_id, safe=""),
+            urllib.parse.quote(range_, safe=""),
+        )
+    )
+
+
+def sheet_values_url(sheet_id, range_):
+    """Sheets API values.get URL for the response Sheet."""
+    return "%s/%s/values/%s?majorDimension=ROWS" % (
+        SHEETS_API,
+        urllib.parse.quote(sheet_id, safe=""),
+        urllib.parse.quote(range_, safe=""),
+    )
+
+
+def align_row(headers, values):
+    """Place values under their header names, in the Sheet's column order.
+
+    Columns the CLI does not write stay blank; values with no matching header
+    are appended to the right, which is where the hook adds new columns.
+    """
+    row = [""] * len(headers)
+    placed = set()
+    for i, header in enumerate(headers):
+        key = HEADER_KEYS.get(header.strip().lower())
+        if key and key in values and key not in placed:
+            row[i] = values[key]
+            placed.add(key)
+    for key in ("timestamp", "source", "status", "note", "link"):
+        if key in values and key not in placed:
+            row.append(values[key])
+            placed.add(key)
+    return row
+
+
+def sheet_append_request(sheet_id, row, token, range_=SHEET_RANGE):
+    """Build the authenticated Sheets API append request for one row."""
+    body = json.dumps({"values": [row]}).encode()
+    return urllib.request.Request(
+        sheet_append_url(sheet_id, range_),
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + token,
+        },
+        method="POST",
+    )
+
+
+def fetch_sheet_values(sheet_id, token, range_):
+    """Read a range from the response Sheet with the Drive/Sheets token."""
+    req = urllib.request.Request(
+        sheet_values_url(sheet_id, range_),
+        headers={"Authorization": "Bearer " + token},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        payload = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+    return payload.get("values") or []
+
+
+def append_sheet_row(sheet_id, source, note, status, link, dry_run=False, token=None):
     """Append one row directly to the Agent Ledger response Sheet.
 
     Used when a Google Drive connection is available (AGENT_LEDGER_SHEET_ID or
-    --sheet-id). The Sheet-bound hook processes direct writes the same as Form
-    submissions, so no extra gate checks are needed here.
+    --sheet-id plus AGENT_LEDGER_TOKEN). The Sheet-bound hook processes direct
+    writes the same as Form submissions, so no extra gate checks are needed.
     """
-    row = [source, status, note, link]
+    token = token or TOKEN
+    values = {
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(
+            timespec="seconds"
+        ),
+        "source": source,
+        "status": status,
+        "note": note,
+        "link": link,
+    }
     if dry_run:
-        return {"dry_run": True, "sheet_id": sheet_id, "row": row}
-    # The Drive-connected caller appends via the Sheets API; this CLI path
-    # keeps the interface stable without bundling credentials.
+        return {
+            "dry_run": True,
+            "sheet_id": sheet_id,
+            "url": sheet_append_url(sheet_id),
+            "values": values,
+        }
+    if not token:
+        return {
+            "error": "AGENT_LEDGER_TOKEN required for direct Sheet append: set it "
+            "to a Drive/Sheets access token, or unset AGENT_LEDGER_SHEET_ID to "
+            "post through the Form"
+        }
+    headers = fetch_sheet_values(sheet_id, token, HEADER_RANGE)
+    row = align_row(headers[0] if headers else SHEET_COLUMNS, values)
+    req = sheet_append_request(sheet_id, row, token)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        payload = json.loads(resp.read().decode("utf-8", "replace") or "{}")
     return {
         "appended": True,
         "sheet_id": sheet_id,
         "row": row,
-        "note": "direct Sheet append requires Drive credentials in the caller",
+        "updated_range": (payload.get("updates") or {}).get("updatedRange"),
+        "http_status": resp.status,
     }
 
 
@@ -95,6 +212,34 @@ def load_snapshots(args):
 
 
 def cmd_read(args):
+    token = args.token or TOKEN
+    sheet_id = args.sheet_id or SHEET_ID or FILE_ID
+    if token and sheet_id:
+        rows = fetch_sheet_values(sheet_id, token, READ_RANGE)
+        headers = rows[0] if rows else []
+        items = []
+        for raw in rows[1:]:
+            cells = list(raw) + [""] * (len(headers) - len(raw))
+            rec = {}
+            for header, cell in zip(headers, cells):
+                key = HEADER_KEYS.get(header.strip().lower())
+                if key:
+                    rec[key] = cell
+            items.append(
+                {
+                    "key": rec.get("link", ""),
+                    "status": rec.get("status"),
+                    "owner": rec.get("source"),
+                    "updated": rec.get("timestamp"),
+                    "note": rec.get("note", ""),
+                }
+            )
+        print(
+            json.dumps(
+                {"source": "live", "sheet_id": sheet_id, "items": items}, indent=2
+            )
+        )
+        return
     snaps = load_snapshots(args)
     if not snaps:
         print(json.dumps({"error": "no snapshots in store"}))
@@ -115,8 +260,6 @@ def cmd_read(args):
     # stale state read as fresh
     stale = None
     try:
-        import datetime
-
         cap = datetime.datetime.fromisoformat(
             latest["captured_at"].replace("Z", "+00:00")
         )
@@ -164,6 +307,12 @@ def main():
     )
     ap.add_argument(
         "--sheet-id", default=__import__("os").environ.get("AGENT_LEDGER_SHEET_ID")
+    )
+    ap.add_argument(
+        "--file-id", default=__import__("os").environ.get("AGENT_LEDGER_FILE_ID")
+    )
+    ap.add_argument(
+        "--token", default=__import__("os").environ.get("AGENT_LEDGER_TOKEN")
     )
     ap.add_argument("--dry-run", action="store_true")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -216,6 +365,7 @@ def main():
                 args.status or "Act",
                 key,
                 args.dry_run,
+                args.token,
             )
             res["key"] = key
             if args.link:
@@ -228,6 +378,7 @@ def main():
                 "Act",
                 args.key,
                 args.dry_run,
+                args.token,
             )
             res["key"] = args.key
         elif args.cmd == "update":
@@ -238,6 +389,7 @@ def main():
                 args.status or "Act",
                 args.key,
                 args.dry_run,
+                args.token,
             )
             res["key"] = args.key
         else:
@@ -248,6 +400,7 @@ def main():
                 args.status or "Act",
                 args.link,
                 args.dry_run,
+                args.token,
             )
             if args.link and "://" in args.link:
                 res["warning"] = (
@@ -257,7 +410,7 @@ def main():
                     "key instead."
                 )
         print(json.dumps(res))
-        return 0
+        return 1 if "error" in res else 0
 
     if not args.form_url:
         print(
