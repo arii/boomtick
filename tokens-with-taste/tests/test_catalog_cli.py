@@ -369,7 +369,7 @@ def test_cli_report_inspect_flagged_and_models(store, monkeypatch, capsys):
         "## Waterfall",
         "reasoning=80",
         "TOOL_CALL_LOOP",
-        "upstream HTTP 500",
+        "overload cooldown",
     ):
         assert expected in text
     main(["--db", db, "audit", "--flagged"])

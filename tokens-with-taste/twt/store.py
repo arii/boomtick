@@ -2,6 +2,7 @@ import json
 import math
 import os
 import sqlite3
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,6 +26,13 @@ class Store:
             CREATE TABLE IF NOT EXISTS retired_models (
                 provider TEXT NOT NULL, id TEXT NOT NULL, retired_at TEXT NOT NULL,
                 PRIMARY KEY(provider, id));
+            CREATE TABLE IF NOT EXISTS provider_cooldowns (
+                provider TEXT PRIMARY KEY, rejected_at REAL NOT NULL,
+                retry_at REAL NOT NULL, reason TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS model_cooldowns (
+                provider TEXT NOT NULL, model TEXT NOT NULL,
+                retry_at REAL NOT NULL, reason TEXT NOT NULL, wait INTEGER NOT NULL,
+                PRIMARY KEY(provider, model));
             CREATE TABLE IF NOT EXISTS traces (
                 id TEXT PRIMARY KEY, timestamp TEXT NOT NULL, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS trace_reservations (id TEXT PRIMARY KEY);
@@ -47,8 +55,41 @@ class Store:
                 [(provider, m["id"], json.dumps(m)) for m in models],
             )
 
+    def provider_cooldown(self, provider, current):
+        return self.db.execute(
+            "SELECT reason, retry_at FROM provider_cooldowns WHERE provider=? AND retry_at>?",
+            (provider, current),
+        ).fetchone()
+
+    def cool_provider(self, provider, rejected_at, retry_at, reason):
+        with self.db:
+            self.db.execute(
+                """INSERT INTO provider_cooldowns VALUES (?, ?, ?, ?)
+                ON CONFLICT(provider) DO UPDATE SET rejected_at=excluded.rejected_at,
+                    retry_at=excluded.retry_at, reason=excluded.reason
+                WHERE excluded.retry_at > provider_cooldowns.retry_at""",
+                (provider, rejected_at, retry_at, reason),
+            )
+
+    def model_cooldown(self, provider, model, current=None):
+        return self.db.execute(
+            """SELECT retry_at, reason, wait FROM model_cooldowns
+            WHERE provider=? AND model=? AND retry_at>?""",
+            (provider, model, time.time() if current is None else current),
+        ).fetchone()
+
+    def cool_model(self, provider, model, retry_at, reason, wait):
+        with self.db:
+            self.db.execute(
+                """INSERT INTO model_cooldowns VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(provider, model) DO UPDATE SET
+                    retry_at=excluded.retry_at, reason=excluded.reason, wait=excluded.wait
+                WHERE excluded.retry_at > model_cooldowns.retry_at""",
+                (provider, model, retry_at, reason, wait),
+            )
+
     def retire_model(self, provider, model_id):
-        """Record an upstream HTTP 410 so syncs keep the model out of the catalog."""
+        """Record an upstream model retirement so syncs keep it out of the catalog."""
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO retired_models VALUES (?, ?, ?)",
@@ -123,13 +164,13 @@ class Store:
         ).fetchone()
         return json.loads(row[0]) if row else None
 
-    def spend_today(self):
+    def spend_today(self, free_providers=()):
         """Count each dispatched attempt; unbounded spend exhausts any budget."""
         day = datetime.now(UTC).date().isoformat()
         total = 0.0
         for trace in self.traces(day):
             for attempt in trace["attempts"]:
-                if not attempt["called"]:
+                if not attempt["called"] or attempt.get("provider") in free_providers:
                     continue
                 cost = attempt["cost_usd"]
                 if cost is None and attempt.get("cost_basis") == "upper_bound":

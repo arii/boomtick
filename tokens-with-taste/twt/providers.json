@@ -6,7 +6,7 @@
       "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
       "key_env": "GOOGLE_API_KEY",
       "map_prefix": "gemini",
-      "free_only": true,
+      "free_prototyping": true,
       "strict": false,
       "trains_on_free_tier": true,
       "models": {
