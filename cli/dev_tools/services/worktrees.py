@@ -53,7 +53,7 @@ def default_branch(root):
     return "main"
 
 
-WARM_LINK_DIRS = ("node_modules", ".venv", "venv", ".agents/skills")
+WARM_LINK_DIRS = (".venv", "venv", ".agents/skills")
 
 
 def fast_forward_main_ref(root, branch=None):
@@ -134,41 +134,12 @@ def _head_sha(root):
 def warm_dependencies(root):
     """Install/sync deps by lockfile hash; returns (synced: bool, note).
 
-    Runs the repo's own installers (pnpm frozen lockfile, pip) when
-    the corresponding lockfile exists. Best effort: failures are
-    reported, never raised.
+    Runs pip when requirements exist. Best effort: failures are reported,
+    never raised.
     """
     notes = []
     synced = True
-    pnpm_lock = os.path.join(root, "pnpm-lock.yaml")
-    pkg_lock = os.path.join(root, "package-lock.json")
     requirements = os.path.join(root, "requirements.txt")
-    if os.path.isfile(pnpm_lock):
-        import subprocess as _sp
-
-        proc = _sp.run(
-            ["pnpm", "install", "--frozen-lockfile"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0:
-            notes.append("pnpm install ok")
-        else:
-            synced = False
-            notes.append("pnpm install failed")
-    elif os.path.isfile(pkg_lock):
-        import subprocess as _sp
-
-        proc = _sp.run(
-            ["npm", "ci"], cwd=root, capture_output=True, text=True, check=False
-        )
-        if proc.returncode == 0:
-            notes.append("npm ci ok")
-        else:
-            synced = False
-            notes.append("npm ci failed")
     if os.path.isfile(requirements):
         import subprocess as _sp
 
@@ -185,7 +156,7 @@ def warm_dependencies(root):
             synced = False
             notes.append("pip install failed")
     if not notes:
-        notes.append("no lockfiles; nothing to sync")
+        notes.append("no requirements; nothing to sync")
     return synced, "; ".join(notes)
 
 

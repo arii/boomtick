@@ -191,11 +191,11 @@ def test_link_warm_deps_symlinks_missing_only(tmp_path):
     wt_dir = tmp_path / "wt"
     root.mkdir()
     wt_dir.mkdir()
-    (root / "node_modules").mkdir()
+    (root / "venv").mkdir()
     (wt_dir / ".venv").mkdir()
     linked = wt.link_warm_deps(str(root), str(wt_dir))
-    assert linked == ["node_modules"]
-    assert os.path.islink(str(wt_dir / "node_modules"))
+    assert linked == ["venv"]
+    assert os.path.islink(str(wt_dir / "venv"))
     # Second run links nothing new (already exists).
     assert wt.link_warm_deps(str(root), str(wt_dir)) == []
 
