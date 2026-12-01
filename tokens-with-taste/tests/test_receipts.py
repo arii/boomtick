@@ -135,43 +135,6 @@ def test_concurrent_trace_id_is_reserved_before_upstream_dispatch(store, monkeyp
         other.close()
 
 
-@pytest.mark.parametrize("during_wait", [False, True])
-def test_disconnected_client_stops_routed_fallback(store, monkeypatch, during_wait):
-    configuration = free_first(store, monkeypatch)
-    if during_wait:
-        monkeypatch.delenv("TEST_KEY_1")
-    gone = [False]
-    calls = []
-    clock = [100.0]
-
-    async def disconnected():
-        return gone[0]
-
-    async def sleep(delay):
-        clock[0] += delay
-        gone[0] = True
-
-    def handler(request):
-        calls.append(request.url.host)
-        gone[0] = not during_wait
-        return httpx.Response(429, headers={"Retry-After": "2"}, json={})
-
-    async def scenario():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            gateway = Gateway(
-                store, client, configuration, clock=lambda: clock[0], sleep=sleep
-            )
-            _, status, headers = await gateway.complete(
-                REQUEST, disconnected=disconnected
-            )
-            assert status == 499
-            assert float(headers["X-Cost-Usd"]) == 0
-            assert store.trace(headers["X-Trace-Id"])["cost_complete"]
-
-    asyncio.run(scenario())
-    assert calls == ["p0.test"]
-
-
 @pytest.mark.parametrize(
     "cancellation", ["disconnect", "receipt_cancel", "task_cancel"]
 )

@@ -9,7 +9,6 @@ from test_gateway import REQUEST, reply, setup
 from test_overload_billing import OBSERVED_529
 from twt.gateway import (
     OVERLOAD_COOLDOWN_DEFAULT_SECONDS,
-    OVERLOAD_COOLDOWN_MAX_SECONDS,
     Gateway,
 )
 
@@ -76,10 +75,8 @@ def test_cooldown_expires_after_default_window(store, monkeypatch):
     assert hosts == ["p0.test", "p1.test", "p1.test", "p0.test"]
 
 
-@pytest.mark.parametrize(
-    "retry_after,window", [("120", 120), ("999999", OVERLOAD_COOLDOWN_MAX_SECONDS)]
-)
-def test_retry_after_is_honored_and_capped(store, monkeypatch, retry_after, window):
+@pytest.mark.parametrize("retry_after,window", [("120", 120), ("999999", 999999)])
+def test_retry_after_is_honored(store, monkeypatch, retry_after, window):
     configuration = setup(store, monkeypatch)
     hosts = []
 
@@ -113,7 +110,7 @@ def test_overload_does_not_make_paid_cost_zero_or_retry_in_request(store, monkey
 
 
 @pytest.mark.parametrize("status", [500, 501])
-def test_request_specific_5xx_sets_no_cooldown(store, monkeypatch, status):
+def test_request_specific_5xx_sets_cooldown(store, monkeypatch, status):
     configuration = setup(store, monkeypatch)
     hosts = []
 
@@ -124,7 +121,7 @@ def test_request_specific_5xx_sets_no_cooldown(store, monkeypatch, status):
         return httpx.Response(200, json=reply())
 
     session(store, configuration, handler, Clock(2))
-    assert hosts == ["p0.test", "p1.test", "p0.test", "p1.test"]
+    assert hosts == ["p0.test", "p1.test", "p1.test"]
 
 
 @pytest.mark.parametrize("status", [502, 504])

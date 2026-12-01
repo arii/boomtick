@@ -123,20 +123,6 @@ remove separate browser-based access, or establish that a web adapter/login work
 providers, and otherwise follows the same filters. Unknown policy values are JSON `null`.
 Groq may retain reliability/abuse logs unless account ZDR is enabled.
 
-The gateway's upstream HTTP timeout defaults to 120 seconds. Set
-`TWT_UPSTREAM_TIMEOUT_SECONDS` on the gateway to override it for all models.
-A strong route can retry a timed-out model once within the existing limits; it
-does not fall back to a different model after a timeout.
-If a provider rejects the credentials, reports a key spend cap, or returns
-HTTP 413 because the request exceeds its size or TPM limit, a strong route
-skips that provider for the rest of the request. Invalid requests such as
-HTTP 400 and 422 still fail without trying another provider.
-When Google reports an exhausted daily or free-tier quota, strong routes skip
-Google until the next midnight Pacific and try the next eligible provider.
-Per-minute rate limits still use the existing bounded retry.
-A strong route can skip one model that returns HTTP 200 with no usable answer
-or tool call. A second empty response fails the request.
-
 Before calling, the gateway checks credentials (recording missing env names),
 privacy, synced chat modality, requested model, tools, JSON/JSON-schema
 capability, budget, cooldown, then RPM. Unknown chat/tool/JSON support fails
@@ -147,26 +133,22 @@ provider/model entries for capabilities; no fuzzy name matching. Non-OpenRouter
 prices come only from that provider's LiteLLM entry, never another provider's
 OpenRouter marketplace price. Missing capabilities remain
 unknown/unsupported. `response_format.type=json_schema` needs schema support.
+Google uses a free-tier account: its catalog prices are zero, and old Google
+receipt estimates are excluded from today's paid budget without rewriting traces.
 
-After HTTP 502, 503, 504 or 529 the provider/model gets an
-`overload cooldown`: `Retry-After` seconds when sent, else 30, capped at 300
-(an unparseable `Retry-After` counts as 60, as for 429). Other 5xx such as 500
-set no cooldown, because one bad request can cause them.
-Later requests skip it with that reason instead of calling again; free models
-are not waited for. Ranking ignores cooldowns, so a cooled cheapest provider
-still appears first in the trace as a no-call attempt. Paid cost of the failed attempt stays unknown, never zero.
-Paid transport timeouts set no cooldown.
+HTTP 5xx and 429 pause the model for the reported `Retry-After` (seconds or an
+HTTP date), or for 30 seconds (5xx) or 60 seconds (429) when unspecified.
+Transport failures pause both free and paid models for 300 seconds.
+Paid cost of a failed attempt without usage remains unknown, not zero.
 
-Routed requests fall through on upstream HTTP errors, transport failures and
-malformed chat responses. Pinned requests still return non-retryable 4xx errors.
-429 starts a per-provider/model cooldown using numeric or HTTP-date
-`Retry-After` (60 seconds if absent/invalid). For OpenRouter, a valid future
-`X-RateLimit-Reset` response header (epoch ms, capped at 24 hours) extends the
-cooldown to that reset. The trace reason records it, e.g.
-`upstream HTTP 429; cooldown 60s`. If a route exhausts its eligible
-providers due only to upstream rate limits, TwT waits for the shortest cooldown
-within the remaining wait budget and retries the waterfall once, without
-bypassing cooldowns. Exhausted-route errors include `rate_limited_only`.
+Upstream HTTP 400 and 422 end the request.
+Credential and funding rejections (401, 402 or an explicit 403 key limit) and
+daily-quota 429s pause the provider across requests. TwT saves the rejection
+and skips that provider until Retry-After, the reported reset, or 24 hours if no
+reset was reported. Listing models does not establish that inference works and
+does not clear the pause.
+The trace reason records it, e.g.
+`upstream HTTP 429; cooldown 60s`. A request never resends to a model it already tried. Exhausted-route errors include `rate_limited_only`.
 `TWT_FREE_WAIT_SECONDS` sets the per-request wait budget (0–60 seconds, default
 60). A local 60-second sliding-window
 counter includes every actual attempt, not skips. Configured RPM: Groq's two
@@ -174,13 +156,15 @@ listed GPT OSS models 30, OpenRouter **`:free` only** 20, listed SambaNova
 models 20, Cloudflare non-paid text default 300 (one static model verified for tools).
 **No local cap is configured for undocumented limits**. Daily values are
 catalog metadata, not locally enforced; actual provider/account quotas remain
-authoritative. RPM and cooldown state reset on restart. Run one server/worker.
+authoritative. RPM counters reset on restart; cooldown deadlines persist. Models
+and providers become eligible again when their deadlines pass. Run one server/worker.
 A short lock protects the budget/cooldown check and RPM slot reservation;
 upstream HTTP calls run concurrently outside that lock.
 
 Optional `TWT_DAILY_BUDGET_USD` is a finite nonnegative number. Once recorded
-UTC-day spend reaches it, paid models are skipped, while free models remain
-eligible. Paid models with unknown prices are also skipped when a budget is
+UTC-day spend reaches it, `route:strong` returns HTTP 402 (`daily cap reached`)
+when the cap blocks a paid candidate. Other routes skip paid candidates while
+free models remain eligible. Paid models with unknown prices are skipped when a budget is
 configured. This is a **pre-check**, not a reservation or billing hard cap:
 in-flight requests can cross the threshold, and external usage is not visible.
 Optional request header `X-Max-Cost-Usd` (finite, nonnegative; otherwise 400)
@@ -195,19 +179,15 @@ heuristic estimate, not certified provider billing: it assumes the provider
 bills at catalog prices and honors `max_tokens`. `/v1/models`
 lists `request_cost_ceiling` in `features` so clients can check support first.
 
-Queue callers can opt into `queue_routing_phases` (also advertised by
-`/v1/models`) with `X-TwT-Queue-Phase`. The `free` phase requires a zero
-ceiling and tries only zero-priced candidates. After exhausting its bounded
-free retries, the caller can request `google` and then `nebius`, each with a
-positive ceiling equal to its reconciled remaining budget. The `google`
-phase tries only priced, eligible Google coding models; the `nebius` phase
-tries only priced, eligible Nebius coding models and advances after empty
-or reasoning-only responses.
-All paid attempts share the request ceiling, including failed responses.
-Queue phases require an unpinned route, log the phase on the trace, and leave
-normal default/strong routing unchanged.
-An exhausted waterfall returns an error with every skip/failure reason,
-including every missing credential env var. No mock completion is available.
+Use `model: route:strong` for coding. TwT considers tool-capable catalog models
+across providers, excluding lite, nano, micro, guard and safeguard variants,
+Gemma and Granite families, and models with insufficient context. Verified
+tool-capable models are not excluded merely because their name contains Flash.
+TwT selects one healthy eligible model: free before paid, then larger context
+and larger output capacity. Price is used for cost limits, not ranking. An
+upstream failure ends the request; a later request can select another healthy
+model. A strong-route trace contains no skipped-candidate attempts.
+Use `model: default` for the free waterfall.
 
 Response headers: `X-Trace-Id`, `X-Provider-Used`, `X-Cost-Usd`,
 `X-Audit-Flags` (comma-separated; empty when clean). Cost is a token-price
@@ -352,13 +332,3 @@ GET https://api.tokenfactory.nebius.com/v1/models -> 401
 The Tokens with Taste job in `.github/workflows/ci.yml` installs this explicit
 package and runs pytest on Python 3.11. Tests use `httpx.MockTransport` and ASGI
 transport, with no external network or credentials.
-
-### Coding waterfall
-
-Send `model: "default"` and `X-TwT-Queue-Phase: coding` for agent requests.
-The gateway tries eligible catalog models in blended price order, free first.
-Candidates need tool support and adequate context and output limits; lite,
-guard, safeguard and nano variants are excluded. An unusable response moves to
-the next candidate; malformed requests (400/422) stop. Receipts and the request
-cost ceiling apply to the whole waterfall. `route:strong` uses the same ordering
-and capability requirements, retaining its optional configured local model.

@@ -107,19 +107,19 @@ def test_google_converts_unsigned_tool_history_from_groq(store, monkeypatch):
 
     def handler(request):
         sent.append((request.url.host, json.loads(request.content)["messages"]))
-        if len(sent) == 1:
-            return httpx.Response(503, json={"error": {"message": "overloaded"}})
-        return httpx.Response(200, json=tool_reply if len(sent) == 2 else reply())
+        return httpx.Response(200, json=tool_reply if len(sent) == 1 else reply())
 
-    first, status, headers = run(store, configuration, handler, session="spec")
+    first, status, headers = run(
+        store, configuration, handler, {**REQUEST, "model": "groq/chat"}, session="spec"
+    )
     assert status == 200 and headers["X-Provider-Used"] == "groq"
     history = tool_history(first)
     original = json.loads(json.dumps(history))
     body = {**REQUEST, "messages": history}
     _, status, headers = run(store, configuration, handler, body, session="spec")
     assert status == 200 and headers["X-Provider-Used"] == "google"
-    assert [host for host, _ in sent] == ["google.test", "groq.test", "google.test"]
-    assert_text_only(sent[2][1])
+    assert [host for host, _ in sent] == ["groq.test", "google.test"]
+    assert_text_only(sent[1][1])
     assert history == original
     google = store.trace(headers["X-Trace-Id"])["attempts"][0]
     assert google["called"] and google["reason"] == "success"
@@ -369,98 +369,6 @@ def test_failover(store, monkeypatch, failure):
     assert "test-only-placeholder" not in json.dumps(trace)
 
 
-def test_410_retires_model_so_it_stops_routing(store, monkeypatch):
-    configuration = setup(store, monkeypatch)
-    sent = []
-    clock = 1000
-
-    def handler(request):
-        sent.append(request.url.host)
-        if request.url.host == "p0.test":
-            return httpx.Response(410, json={"error": {"message": "Model retired"}})
-        return httpx.Response(200, json=reply())
-
-    async def scenario():
-        nonlocal clock
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            gateway = Gateway(store, client, configuration, clock=lambda: clock)
-            await gateway.complete(REQUEST)
-            # Past the in-memory cooldown: only the retirement keeps it out.
-            clock += 301
-            return await gateway.complete(REQUEST)
-
-    _, status, headers = asyncio.run(scenario())
-    assert status == 200 and headers["X-Provider-Used"] == "p1"
-    assert sent == ["p0.test", "p1.test"]
-    assert "p0" not in {m["provider"] for m in store.models()}
-    assert store.retired_models("p0")
-
-
-@pytest.mark.parametrize("upstream_status", [404])
-def test_unavailable_model_is_temporarily_skipped(store, monkeypatch, upstream_status):
-    configuration = setup(store, monkeypatch)
-    sent = []
-    clock = 1000
-    error = {"error": {"message": "Model unavailable"}}
-
-    def handler(request):
-        sent.append(request.url.host)
-        if request.url.host == "p0.test":
-            return httpx.Response(upstream_status, json=error)
-        return httpx.Response(200, json=reply())
-
-    async def scenario():
-        nonlocal clock
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            gateway = Gateway(store, client, configuration, clock=lambda: clock)
-            first = await gateway.complete(REQUEST)
-            second = await gateway.complete(REQUEST)
-            clock += 301
-            third = await gateway.complete(REQUEST)
-            return first, second, third
-
-    first, second, third = asyncio.run(scenario())
-    assert sent == ["p0.test", "p1.test", "p0.test"]
-    assert first[1] == third[1] == 502
-    assert second[1] == 200 and second[2]["X-Provider-Used"] == "p1"
-    trace = store.trace(first[2]["X-Trace-Id"])
-    (failed,) = trace["attempts"]
-    assert failed["called"] and failed["http_status"] == upstream_status
-    assert failed["response"] == error
-    skipped = store.trace(second[2]["X-Trace-Id"])["attempts"][0]
-    assert not skipped["called"]
-    assert skipped["reason"] == "model unavailable cooldown"
-
-
-def test_google_account_model_retirement_removes_model(store, monkeypatch):
-    configuration = setup(store, monkeypatch, count=1, provider_ids=["google"])
-    sent = []
-
-    def handler(request):
-        sent.append(request.url.path)
-        return httpx.Response(
-            404,
-            json=[
-                {
-                    "error": {
-                        "code": 404,
-                        "message": "This model models/chat is no longer available to new users.",
-                        "status": "NOT_FOUND",
-                    }
-                }
-            ],
-        )
-
-    _, status, headers = run(store, configuration, handler)
-    assert status == 502
-    assert store.retired_models("google") == {"chat"}
-    assert store.models() == []
-    trace = store.trace(headers["X-Trace-Id"])
-    assert not trace["cost_complete"] and trace["cost_usd"] is None
-    run(store, configuration, handler)
-    assert sent == ["/v1/chat/completions"]
-
-
 def two_free_models(store, monkeypatch, overrides=None):
     overrides = overrides or {}
     configuration = setup(store, monkeypatch, count=1)
@@ -488,49 +396,6 @@ def two_free_models(store, monkeypatch, overrides=None):
     return configuration
 
 
-def test_provider_uses_next_model_only_on_a_later_request(store, monkeypatch):
-    configuration = two_free_models(store, monkeypatch)
-    sent = []
-
-    def handler(request):
-        model = json.loads(request.content)["model"]
-        sent.append(model)
-        if model == "alpha":
-            return httpx.Response(404, json={"error": {"message": "gone"}})
-        return httpx.Response(200, json=reply())
-
-    async def scenario():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            gateway = Gateway(store, client, configuration)
-            return await gateway.complete(REQUEST), await gateway.complete(REQUEST)
-
-    first, second = asyncio.run(scenario())
-    assert sent == ["alpha", "beta"]
-    assert first[1] == 502
-    assert second[1] == 200 and second[2]["X-Provider-Used"] == "p0"
-
-
-def test_error_names_every_blocked_model(store, monkeypatch):
-    configuration = two_free_models(store, monkeypatch)
-
-    def handler(request):
-        return httpx.Response(404, json={"error": {"message": "gone"}})
-
-    async def scenario():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            gateway = Gateway(store, client, configuration)
-            await gateway.complete(REQUEST)
-            await gateway.complete(REQUEST)
-            return await gateway.complete(REQUEST)
-
-    payload, status, _ = asyncio.run(scenario())
-    assert status == 503
-    assert (
-        "p0: alpha: model unavailable cooldown; beta: model unavailable cooldown"
-        in (payload["error"]["message"])
-    )
-
-
 def test_provider_falls_back_past_model_with_small_tpm(store, monkeypatch):
     configuration = two_free_models(store, monkeypatch, {"alpha": {"tpm": 1}})
     sent = []
@@ -541,29 +406,6 @@ def test_provider_falls_back_past_model_with_small_tpm(store, monkeypatch):
 
     _, status, _ = run(store, configuration, handler)
     assert status == 200 and sent == ["beta"]
-
-
-def test_provider_falls_back_past_model_with_http_413_memory(store, monkeypatch):
-    configuration = two_free_models(store, monkeypatch)
-    configuration[0]["id"] = "groq"
-    store.replace_models("groq", [{**m, "provider": "groq"} for m in store.models()])
-    sent = []
-
-    def handler(request):
-        model = json.loads(request.content)["model"]
-        sent.append(model)
-        if model == "alpha":
-            return httpx.Response(413, json={"error": {"message": "big"}})
-        return httpx.Response(200, json=reply())
-
-    async def scenario():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            gateway = Gateway(store, client, configuration)
-            await gateway.complete(REQUEST)
-            return await gateway.complete(REQUEST)
-
-    _, status, _ = asyncio.run(scenario())
-    assert status == 200 and sent[-1] == "beta" and sent.count("alpha") == 1
 
 
 def test_provider_falls_back_past_overloaded_model(store, monkeypatch):
@@ -606,22 +448,6 @@ def test_fallback_does_not_leave_the_free_class(store, monkeypatch):
     assert "p0 (alpha): model unavailable cooldown" in payload["error"]["message"]
 
 
-def test_single_blocked_model_message_appends_model_name(store, monkeypatch):
-    configuration = setup(store, monkeypatch, count=1)
-    store.replace_models(
-        "p0",
-        [{**model, "id": "alpha", "tpm": 1} for model in store.models()],
-    )
-
-    def handler(request):
-        return httpx.Response(200, json=reply())
-
-    body = {**REQUEST, "model": "route:strong"}
-    payload, status, _ = run(store, configuration, handler, body)
-    assert status == 503
-    assert "p0 (alpha): request too large" in payload["error"]["message"]
-
-
 def test_model_id_inside_reason_still_gets_named(store, monkeypatch):
     configuration = setup(store, monkeypatch, count=1)
     store.replace_models(
@@ -635,37 +461,6 @@ def test_model_id_inside_reason_still_gets_named(store, monkeypatch):
     payload, status, _ = run(store, configuration, handler)
     assert status == 503
     assert "p0 (request): request too large" in payload["error"]["message"]
-
-
-def test_empty_message_truncated_by_length_names_the_token_budget(store, monkeypatch):
-    configuration = setup(store, monkeypatch)
-    truncated = {
-        **reply(),
-        "choices": [
-            {
-                "finish_reason": "length",
-                "message": {
-                    "role": "assistant",
-                    "content": "",
-                    "reasoning": "thinking that used the whole budget",
-                },
-            }
-        ],
-    }
-
-    def handler(request):
-        return httpx.Response(
-            200, json=truncated if request.url.host == "p0.test" else reply()
-        )
-
-    payload, status, headers = run(store, configuration, handler)
-    assert status == 502 and "finish_reason length" in payload["error"]["message"]
-    (first,) = store.trace(headers["X-Trace-Id"])["attempts"]
-    assert first["reason"].startswith(
-        "upstream assistant message has no content, tool_calls or function_call"
-    )
-    assert "finish_reason length" in first["reason"]
-    assert "max_tokens" in first["reason"]
 
 
 def test_nebius_empty_length_reply_keeps_cost_without_retry(store, monkeypatch):
@@ -687,67 +482,6 @@ def test_nebius_empty_length_reply_keeps_cost_without_retry(store, monkeypatch):
     (attempt,) = trace["attempts"]
     assert attempt["cost_usd"] == pytest.approx(3740 * 0.001 + 8192 * 0.002)
     assert trace["cost_usd"] == attempt["cost_usd"]
-
-
-@pytest.mark.parametrize("upstream_status", [200, 400, 402, 403])
-def test_payment_required_error_body_stops_routing(store, monkeypatch, upstream_status):
-    configuration = setup(store, monkeypatch)
-    error = {
-        "error": {"code": "PAYMENT_METHOD_REQUIRED", "message": "Billing required"}
-    }
-
-    def handler(request):
-        if request.url.host == "p0.test":
-            return httpx.Response(upstream_status, json=error)
-        return httpx.Response(200, json=reply())
-
-    payload, status, headers = run(store, configuration, handler)
-    assert status == 502 and "payment required" in payload["error"]["message"]
-    (failed,) = store.trace(headers["X-Trace-Id"])["attempts"]
-    assert failed["called"] and failed["http_status"] == upstream_status
-    assert failed["response"] == error
-    assert "payment required" in failed["reason"]
-
-
-@pytest.mark.parametrize(
-    "choices",
-    [
-        [],
-        [{"message": {}}],
-        [{"message": {"role": "assistant"}}],
-        [{"message": {"role": "assistant", "content": None, "tool_calls": []}}],
-        [{"message": {"role": "assistant", "content": ""}}],
-        [{"message": {"role": "assistant", "content": " \n"}}],
-        [{"message": {"role": "assistant", "content": 42, "tool_calls": {}}}],
-        [{"message": {"role": "assistant", "content": None, "function_call": {}}}],
-    ],
-)
-def test_empty_assistant_response_stops_routing(store, monkeypatch, choices):
-    configuration = setup(store, monkeypatch)
-    invalid = {**reply(), "choices": choices}
-    sent = []
-
-    def handler(request):
-        sent.append(request.url.host)
-        valid = request.url.host == "p1.test"
-        return httpx.Response(200, json=reply() if valid else invalid)
-
-    payload, status, headers = run(store, configuration, handler)
-    assert sent == ["p0.test"]
-    trace = store.trace(headers["X-Trace-Id"])
-    reason = (
-        "upstream assistant message has no content, tool_calls or function_call"
-        if choices
-        else "invalid upstream chat response"
-    )
-    assert trace["attempts"][0]["reason"] == reason
-    assert trace["attempts"][0]["response"] == invalid
-    assert all(a["called"] and a["http_status"] == 200 for a in trace["attempts"])
-    assert trace["cost_complete"] is True
-    assert trace["cost_usd"] == pytest.approx(0.05)
-    assert status == 502
-    assert payload["error"]["type"] == "no_provider_available"
-    assert reason in payload["error"]["message"]
 
 
 @pytest.mark.parametrize("content", [None, "", " \n"])
@@ -779,42 +513,6 @@ def test_legacy_function_call_response_succeeds(store, monkeypatch, content):
     assert headers["X-Provider-Used"] == "p0"
     attempts = store.trace(headers["X-Trace-Id"])["attempts"]
     assert len(attempts) == 1 and attempts[0]["reason"] == "success"
-
-
-@pytest.mark.parametrize("status", [400, 401, 403])
-def test_pinned_model_non_retryable_error(store, monkeypatch, status):
-    configuration = setup(store, monkeypatch)
-    _, actual, headers = run(
-        store,
-        configuration,
-        lambda r: httpx.Response(status, json={"error": "bad"}),
-        {**REQUEST, "model": "chat"},
-    )
-    assert actual == status
-    assert len(store.trace(headers["X-Trace-Id"])["attempts"]) == 1
-
-
-@pytest.mark.parametrize("route", ["default", "route:default", "route:strong"])
-@pytest.mark.parametrize("status", [400, 401, 403, 408, 422, 425])
-def test_route_stops_after_upstream_4xx(store, monkeypatch, route, status):
-    configuration = setup(store, monkeypatch)
-
-    def handler(request):
-        if request.url.host == "p0.test":
-            return httpx.Response(status, json={"error": {"message": "bad"}})
-        return httpx.Response(200, json=reply())
-
-    payload, actual, headers = run(
-        store, configuration, handler, {**REQUEST, "model": route}
-    )
-    if route == "route:strong" and status not in (400, 422):
-        assert actual == 200
-        assert headers["X-Provider-Used"] == "p1"
-        return
-    assert actual == 502 and f"upstream HTTP {status}" in payload["error"]["message"]
-    (failed,) = store.trace(headers["X-Trace-Id"])["attempts"]
-    assert failed["called"] and failed["http_status"] == status
-    assert failed["reason"] == f"upstream HTTP {status}"
 
 
 def test_route_stops_when_groq_rejects_unknown_tool(store, monkeypatch):
@@ -904,15 +602,15 @@ def test_groq_tool_hallucination_stops_without_cooling_model(store, monkeypatch)
             gateway = Gateway(store, client, configuration)
             first = await gateway.complete({**REQUEST, "model": "route:default"})
             second = await gateway.complete({**REQUEST, "model": "route:default"})
-            return gateway, first, second
+            return first, second
 
-    gateway, (_, status, headers), (_, second_status, _) = asyncio.run(scenario())
+    (_, status, headers), (_, second_status, _) = asyncio.run(scenario())
     assert status == second_status == 502
     assert sent == [("groq.test", "alpha")] * 2
     (failed,) = store.trace(headers["X-Trace-Id"])["attempts"]
     assert failed["model"] == "alpha" and failed["reason"] == HALLUCINATION_REASON
     assert failed["response"] == HALLUCINATED_TOOL and failed["cost_usd"] == 0.0
-    assert gateway.cooldowns == {}
+    assert store.model_cooldown("groq", "alpha") is None
 
 
 def test_groq_tool_hallucination_list_wrapped_body_is_classified_the_same(
@@ -933,57 +631,15 @@ def test_groq_tool_hallucination_list_wrapped_body_is_classified_the_same(
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             gateway = Gateway(store, client, configuration)
             result = await gateway.complete({**REQUEST, "model": "route:default"})
-            return gateway, result
+            return result
 
-    gateway, (_, status, headers) = asyncio.run(scenario())
+    _, status, headers = asyncio.run(scenario())
     assert status == 502
     assert sent == [("groq.test", "alpha")]
     (failed,) = store.trace(headers["X-Trace-Id"])["attempts"]
     assert failed["model"] == "alpha" and failed["reason"] == HALLUCINATION_REASON
     assert failed["response"] == HALLUCINATED_TOOL
-    assert gateway.cooldowns == {}
-
-
-def test_groq_tool_hallucination_after_a_blocked_sibling_stops_before_third_model(
-    store, monkeypatch
-):
-    configuration = groq_models(
-        store, monkeypatch, ("groq",), ("alpha", "beta", "gamma")
-    )
-    sent = []
-    handler = sent_models(
-        sent,
-        lambda host, model: (
-            httpx.Response(400, json=HALLUCINATED_TOOL)
-            if model == "beta"
-            else httpx.Response(200, json=reply())
-        ),
-    )
-
-    async def scenario():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            gateway = Gateway(store, client, configuration)
-            blocked_until = float("inf")
-            gateway.cooldowns[("groq", "alpha")] = (
-                blocked_until,
-                "overload cooldown",
-                False,
-            )
-            result = await gateway.complete({**REQUEST, "model": "route:default"})
-            return gateway, blocked_until, result
-
-    gateway, blocked_until, (_, status, headers) = asyncio.run(scenario())
-    assert status == 502
-    assert sent == [("groq.test", "beta")]
-    attempts = store.trace(headers["X-Trace-Id"])["attempts"]
-    # A pre-dispatch block of one sibling is skipped without its own attempt row.
-    assert [(a["model"], a["reason"]) for a in attempts] == [
-        ("beta", HALLUCINATION_REASON),
-    ]
-    assert gateway.cooldowns == {
-        ("groq", "alpha"): (blocked_until, "overload cooldown", False)
-    }
-    assert len(gateway.cooldowns) == 1
+    assert store.model_cooldown("groq", "alpha") is None
 
 
 def test_groq_tool_hallucination_on_only_model_does_not_call_next_provider(
@@ -1020,45 +676,6 @@ def test_groq_tool_hallucination_is_not_reported_as_rate_limiting(store, monkeyp
     assert status == 502 and [model for _, model in sent] == ["alpha"]
     assert payload["error"]["rate_limited_only"] is False
     assert [a["reason"] for a in payload["error"]["attempts"]] == [HALLUCINATION_REASON]
-
-
-@pytest.mark.parametrize(
-    ("host", "body"),
-    [
-        ("groq", {"error": {"message": "bad", "type": "invalid_request_error"}}),
-        ("groq", {"error": {"code": "tool_use_failed", "message": "bad json"}}),
-        ("cloudflare", HALLUCINATED_TOOL),
-    ],
-)
-def test_other_400s_keep_generic_route_behavior(store, monkeypatch, host, body):
-    configuration = groq_models(store, monkeypatch, (host,), ("alpha", "beta"))
-    if host != "groq":
-        store.replace_models(host, [{**store.models()[0], "free": True}])
-    sent = []
-    handler = sent_models(sent, lambda h, model: httpx.Response(400, json=body))
-    payload, status, _ = run(
-        store, configuration, handler, {**REQUEST, "model": "route:default"}
-    )
-    assert status == 502 and len(sent) == 1
-    assert [a["reason"] for a in payload["error"]["attempts"]] == ["upstream HTTP 400"]
-
-
-def test_exact_model_groq_tool_hallucination_stays_non_retryable(store, monkeypatch):
-    configuration = groq_models(store, monkeypatch)
-    sent = []
-    handler = sent_models(
-        sent, lambda host, model: httpx.Response(400, json=HALLUCINATED_TOOL)
-    )
-    payload, status, headers = run(
-        store, configuration, handler, {**REQUEST, "model": "alpha"}
-    )
-    assert (
-        status == 400
-        and payload == HALLUCINATED_TOOL
-        and sent == [("groq.test", "alpha")]
-    )
-    (attempt,) = store.trace(headers["X-Trace-Id"])["attempts"]
-    assert attempt["reason"] == "non-retryable upstream HTTP 400"
 
 
 def test_terminal_route_lists_only_the_dispatched_attempt(store, monkeypatch):
@@ -1145,78 +762,6 @@ def test_retry_after_values():
     assert retry_seconds("inf") == 60
     future = format_datetime(datetime.now(UTC) + timedelta(seconds=90), usegmt=True)
     assert 88 < retry_seconds(future) <= 90
-
-
-@pytest.mark.parametrize("first_status", [429, 410])
-def test_routed_429_never_sends_third_attempt(store, monkeypatch, first_status):
-    configuration = setup(store, monkeypatch, count=3)
-    monkeypatch.delenv("TEST_KEY_2")
-    clock = [100.0]
-    sleeps = []
-    calls = []
-
-    async def sleep(seconds):
-        sleeps.append(seconds)
-        clock[0] += seconds
-
-    def handler(request):
-        host = request.url.host
-        calls.append(host)
-        if host == "p0.test":
-            return httpx.Response(first_status, headers={"Retry-After": "12"}, json={})
-        if clock[0] < 103:
-            return httpx.Response(429, headers={"Retry-After": "3"}, json={})
-        return httpx.Response(200, json=reply())
-
-    async def scenario():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            gateway = Gateway(
-                store, client, configuration, clock=lambda: clock[0], sleep=sleep
-            )
-            return await gateway.complete(REQUEST)
-
-    payload, status, _ = asyncio.run(scenario())
-    assert sleeps == []
-    assert status == 502
-    if first_status == 429:
-        assert calls == ["p0.test", "p1.test"]
-        assert payload["error"]["rate_limited_only"] is True
-    else:
-        assert calls == ["p0.test"]
-        assert payload["error"]["rate_limited_only"] is False
-
-
-@pytest.mark.parametrize("retry_after,expected_calls", [("2", 2), ("120", 1)])
-def test_routed_429_replays_at_most_once_with_configured_wait(
-    store, monkeypatch, retry_after, expected_calls
-):
-    configuration = setup(store, monkeypatch, count=1)
-    monkeypatch.setenv("TWT_FREE_WAIT_SECONDS", "2")
-    clock = [100.0]
-    sleeps = []
-
-    async def sleep(seconds):
-        sleeps.append(seconds)
-        clock[0] += seconds
-
-    async def scenario():
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(
-                lambda r: httpx.Response(
-                    429, headers={"Retry-After": retry_after}, json={}
-                )
-            ),
-        ) as client:
-            gateway = Gateway(
-                store, client, configuration, clock=lambda: clock[0], sleep=sleep
-            )
-            return await gateway.complete(REQUEST)
-
-    payload, status, _ = asyncio.run(scenario())
-    assert status == 502 and payload["error"]["rate_limited_only"] is True
-    assert sleeps == [2]
-    assert len(payload["error"]["attempts"]) == 2
-    assert sum(a["called"] for a in payload["error"]["attempts"]) == expected_calls
 
 
 @pytest.mark.parametrize(
@@ -1353,16 +898,6 @@ def test_invalid_budget(store, monkeypatch, budget):
     monkeypatch.setenv("TWT_DAILY_BUDGET_USD", budget)
     _, status, h = run(store, configuration, lambda r: pytest.fail("invalid config"))
     assert status == 500 and store.trace(h["X-Trace-Id"])
-
-
-@pytest.mark.parametrize("invalid", [False, True])
-def test_exhausted_upstreams_and_invalid_responses(store, monkeypatch, invalid):
-    configuration = setup(store, monkeypatch)
-    _, status, h = run(
-        store, configuration, lambda r: httpx.Response(200 if invalid else 500, json={})
-    )
-    assert status == 502
-    assert len(store.trace(h["X-Trace-Id"])["attempts"]) == (1 if invalid else 2)
 
 
 def test_unknown_cost_not_zero(store, monkeypatch):

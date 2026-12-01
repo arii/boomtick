@@ -37,7 +37,6 @@ _ROUTE_PIN_PATTERNS = (
     re.compile(r"\bPROVIDER_ORDER\b"),
     re.compile(r"\bfree[- ]first\b", re.IGNORECASE),
     re.compile(r"\bCODER_(STRONG_)?MODEL\b"),
-    re.compile(r"\bTWT_STRONG_MODELS\b"),
     re.compile(r"\bSTAGE_[A-Z]+_MODEL\b"),
 )
 

@@ -303,28 +303,6 @@ def test_sync_reinstates_retired_model_only_when_provider_lists_it(store, monkey
     }
 
 
-def test_google_sync_does_not_restore_retired_model_from_discovery(store, monkeypatch):
-    configuration = setup(store, monkeypatch, 1, provider_ids=["google"])
-    configuration[0]["map_prefix"] = "gemini"
-    store.retire_model("google", "old")
-
-    def handler(request):
-        if str(request.url) == PRICE_URL:
-            return httpx.Response(200, json={})
-        if str(request.url) == OPENROUTER_URL:
-            return httpx.Response(200, json={"data": []})
-        return httpx.Response(
-            200, json={"data": [{"id": "models/old"}, {"id": "models/new"}]}
-        )
-
-    async def scenario():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            await sync(store, client, configuration)
-
-    asyncio.run(scenario())
-    assert {model["id"] for model in store.models()} == {"new"}
-
-
 def test_sync_failure_retains_catalog_and_empty_list_clears(store, monkeypatch):
     configuration = setup(store, monkeypatch, 1)
     configuration[0]["map_prefix"] = "p0"
@@ -391,7 +369,7 @@ def test_cli_report_inspect_flagged_and_models(store, monkeypatch, capsys):
         "## Waterfall",
         "reasoning=80",
         "TOOL_CALL_LOOP",
-        "upstream HTTP 500",
+        "overload cooldown",
     ):
         assert expected in text
     main(["--db", db, "audit", "--flagged"])
