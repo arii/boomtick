@@ -512,6 +512,68 @@ def test_strong_413_skips_provider_with_larger_request(
     assert failure["reason"] == "upstream HTTP 413 request too large"
 
 
+@pytest.mark.parametrize(
+    ("first_rate_limited", "alternate_empty"),
+    [(False, False), (False, True), (True, False)],
+)
+def test_strong_skips_only_one_empty_reply(
+    store, monkeypatch, first_rate_limited, alternate_empty
+):
+    config = setup(store, monkeypatch, 3, provider_ids=("groq", "nebius", "p2"))
+    if not first_rate_limited:
+        config.pop(0)
+    store.replace_models(
+        "nebius",
+        [strong_row("nebius", name, False) for name in ("first", "second", "third")],
+    )
+    sent = []
+
+    def handler(request):
+        model = json.loads(request.content)["model"]
+        sent.append((request.url.host, model))
+        if request.url.host == "groq.test":
+            return httpx.Response(429, headers={"Retry-After": "1"})
+        payload = reply()
+        if model == "first" or (model == "second" and alternate_empty):
+            payload["choices"][0]["message"].update(
+                content=None, reasoning_content="Reasoning only."
+            )
+        return httpx.Response(200, json=payload)
+
+    payload, status, headers = run(store, config, handler, body=STRONG_REQUEST)
+    assert status == (502 if alternate_empty else 200)
+    assert sent == [
+        *([("groq.test", "chat")] if first_rate_limited else []),
+        ("nebius.test", "first"),
+        ("nebius.test", "second"),
+    ]
+    trace = store.trace(headers["X-Trace-Id"])
+    nebius = [a for a in trace["attempts"] if a["provider"] == "nebius"]
+    assert all(
+        a["called"] and a["http_status"] == 200 and a["cost_usd"] > 0 for a in nebius
+    )
+    assert "no content" in nebius[0]["reason"]
+    if alternate_empty:
+        assert "no content" in payload["error"]["message"]
+
+
+def test_strong_empty_reply_can_skip_to_next_provider(store, monkeypatch):
+    config = setup(store, monkeypatch)
+
+    def handler(request):
+        payload = reply()
+        if request.url.host == "p0.test":
+            payload["choices"][0]["message"]["content"] = None
+        return httpx.Response(200, json=payload)
+
+    _, status, headers = run(store, config, handler, body=STRONG_REQUEST)
+    assert status == 200 and headers["X-Provider-Used"] == "p1"
+    assert [a["provider"] for a in store.trace(headers["X-Trace-Id"])["attempts"]] == [
+        "p0",
+        "p1",
+    ]
+
+
 def google_quota_error(*quotas):
     return {
         "status": "RESOURCE_EXHAUSTED",

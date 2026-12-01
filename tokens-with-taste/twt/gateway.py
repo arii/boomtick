@@ -1092,6 +1092,7 @@ class Gateway:
         waited = 0
         queue_attempted = defaultdict(set)
         timeout_retry_model = None
+        empty_model = None
         while not rate_retry_sent and (
             pending
             or (
@@ -1174,6 +1175,10 @@ class Gateway:
             # Fall back only within the top model's free/paid class so a provider
             # ordered as free never reaches a paid model ahead of other free providers.
             ranked = [m for m in ranked if m["free"] == ranked[0]["free"]]
+            ranked = [m for m in ranked if (provider["id"], m["id"]) != empty_model]
+            if not ranked:
+                attempt["reason"] = "no eligible model after empty upstream response"
+                continue
             attempt["model"] = ranked[0]["id"]
             google_history = None
             if provider["id"] == "google":
@@ -1537,8 +1542,7 @@ class Gateway:
                 # Strip thought-block leaks from the live payload before
                 # judging it: Gemma-style models emit literal
                 # <thought>...</thought> text with no tool calls, which is
-                # unusable to a coding agent. Stripped thought-only turns
-                # stop in the empty branch below.
+                # unusable to a coding agent.
                 for choice in payload["choices"]:
                     message = choice.get("message")
                     if not isinstance(message, dict):
@@ -1575,6 +1579,20 @@ class Gateway:
                             " before any visible output; raise max_tokens or lower"
                             " reasoning effort)"
                         )
+                    if (
+                        strong_route
+                        and response.status_code == 200
+                        and len(empty) == len(payload["choices"])
+                        and empty_model is None
+                        and timeout_retry_model is None
+                    ):
+                        empty_model = key
+                        if (
+                            not pending or pending[0]["id"] != provider["id"]
+                        ) and self._has_next_catalog_model(provider, ranked, trace):
+                            pending.appendleft(provider)
+                        rate_retry_sent = False
+                        continue
                     break
                 if routed and unoffered_tool_names(body, payload):
                     attempt["reason"] = (

@@ -182,9 +182,9 @@ def test_queue_free_phase_uses_only_zero_priced_candidates(store, monkeypatch):
     assert trace["cost_usd"] == 0
 
 
-@pytest.mark.parametrize("ceiling", [0.05, 0.0248])
-def test_queue_nebius_stops_after_billed_reasoning_only_reply(
-    store, monkeypatch, ceiling
+@pytest.mark.parametrize(("ceiling", "can_fall_back"), [(0.05, True), (0.0248, False)])
+def test_queue_nebius_fallback_respects_ceiling_after_billed_reasoning_only_reply(
+    store, monkeypatch, ceiling, can_fall_back
 ):
     config = setup(store, monkeypatch, 2, ["groq", "nebius"])
     row = next(m for m in store.models() if m["provider"] == "nebius")
@@ -215,15 +215,23 @@ def test_queue_nebius_stops_after_billed_reasoning_only_reply(
         return httpx.Response(200, json=reply())
 
     response = queue_request(store, config, upstream, "nebius", ceiling)
-    assert response.status_code == 502
+    assert response.status_code == (200 if can_fall_back else 502)
     trace = store.trace(response.headers["X-Trace-Id"])
     assert trace["queue_phase"] == "nebius"
-    (first,) = trace["attempts"]
+    first, second, *_ = trace["attempts"]
     assert first["http_status"] == 200
     assert "no content" in first["reason"]
     assert first["cost_usd"] == pytest.approx(0.0005)
-    assert called == ["reasoner-30b"]
-    assert trace["cost_usd"] == first["cost_usd"]
+    assert second["model"] == "coder-27b"
+    if can_fall_back:
+        assert called == ["reasoner-30b", "coder-27b"]
+        assert trace["cost_usd"] == pytest.approx(
+            first["cost_usd"] + second["cost_usd"]
+        )
+    else:
+        assert not second["called"] and "cost ceiling" in second["reason"]
+        assert called == ["reasoner-30b"]
+        assert trace["cost_usd"] == first["cost_usd"]
 
 
 def test_queue_google_phase_uses_only_paid_google_candidates(store, monkeypatch):

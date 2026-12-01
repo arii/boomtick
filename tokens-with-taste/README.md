@@ -134,6 +134,8 @@ HTTP 400 and 422 still fail without trying another provider.
 When Google reports an exhausted daily or free-tier quota, strong routes skip
 Google until the next midnight Pacific and try the next eligible provider.
 Per-minute rate limits still use the existing bounded retry.
+A strong route can skip one model that returns HTTP 200 with no usable answer
+or tool call. A second empty response fails the request.
 
 Before calling, the gateway checks credentials (recording missing env names),
 privacy, synced chat modality, requested model, tools, JSON/JSON-schema
