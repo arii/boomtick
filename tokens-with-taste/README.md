@@ -355,8 +355,11 @@ mixed-profile service with "TWT_OLLAMA_MODEL", which deliberately keeps the
 entire service local-only.
 
 The strong profile tries the explicitly configured local model first,
-then paid catalog models in configured provider order; free catalog
-models are excluded so a weak free fallback can't burn a caller
+then prefers eligible paid Gemini Pro over Flash, newer numeric versions
+within a tier, and stable releases over previews of the same version.
+Price breaks capability ties. The Google coding phase uses the same ranking;
+the unphased default route remains price-first. Free catalog models are
+excluded from the strong profile so a weak free fallback can't burn a caller
 budget without completing the work. A candidate that refuses, times
 out, or is not eligible is marked unavailable and the cascade moves
 to the next catalog candidate, bounded per provider; a tier reports

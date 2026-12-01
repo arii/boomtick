@@ -98,6 +98,7 @@ _NON_CODING_VARIANT = re.compile(
     r"(?<![a-z0-9])(?:lite|tts|image|live)(?![a-z0-9])", re.IGNORECASE
 )
 _GEMINI_VERSION = re.compile(r"(?:^|/)gemini-(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-|$)")
+_GEMINI_TIER = re.compile(r"(?:^|/)gemini-(?:(?:\d+\.)*\d+-)?(pro|flash)(?:-|$)")
 GOOGLE_SIGNATURE_CACHE_SIZE = 1024
 # Blended USD per token used only to order paid models: input-heavy agent traffic.
 BLENDED_INPUT_WEIGHT = 0.8
@@ -123,6 +124,17 @@ def model_rank(model):
         model["input_price"] if model["input_price"] is not None else float("inf"),
         tuple(-int(part or 0) for part in version.groups()) if version else (0, 0, 0),
         model["id"],
+    )
+
+
+def capability_rank(model):
+    model_id = model["id"].lower()
+    tier = _GEMINI_TIER.search(model_id)
+    version = _GEMINI_VERSION.search(model_id)
+    return (
+        {"pro": 0, "flash": 1}.get(tier[1] if tier else "", 2),
+        tuple(-int(part or 0) for part in version.groups()) if version else (0, 0, 0),
+        "preview" in model_id.split("-"),
     )
 
 
@@ -1001,14 +1013,32 @@ class Gateway:
                 trace["http_status"] = 500
                 self.store.save_trace(trace)
                 return trace["response"], 500, trace_headers(trace)
-        ordered = order_providers(route_providers, catalog, body, privacy, queue_phase)
-        if body.get("model") == "route:strong":
-            # Strong order is the configured provider order; the
-            # explicitly configured local model leads the waterfall.
-            # Paid candidates only (#1495 excludes free fallbacks).
-            config_order = [p["id"] for p in route_providers]
-            rank = {pid: idx for idx, pid in enumerate(config_order)}
-            ordered.sort(key=lambda provider: rank.get(provider["id"], len(rank)))
+        strong_route = body.get("model") == "route:strong"
+
+        def candidate_rank(model):
+            capability = (
+                capability_rank(model)
+                if strong_route or queue_phase == "google"
+                else ()
+            )
+            return (*capability, *model_rank(model))
+
+        if strong_route:
+
+            def provider_rank(provider):
+                if provider["id"] == "ollama":
+                    return (-1,)
+                candidates = eligible_models(catalog, provider, body, queue_phase)
+                best = min(candidates, key=candidate_rank, default=None)
+                if best is not None and capability_rank(best)[0] < 2:
+                    return candidate_rank(best)[:-1]
+                return (2,)
+
+            ordered = sorted(route_providers, key=provider_rank)
+        else:
+            ordered = order_providers(
+                route_providers, catalog, body, privacy, queue_phase
+            )
         pending = deque(ordered)
         retried = set()
         rate_deadlines = []
@@ -1088,7 +1118,7 @@ class Gateway:
                 )
                 continue
             size = estimate_request_tokens(body)
-            ranked = sorted(candidates, key=model_rank)
+            ranked = sorted(candidates, key=candidate_rank)
             # Fall back only within the top model's free/paid class so a provider
             # ordered as free never reaches a paid model ahead of other free providers.
             ranked = [m for m in ranked if m["free"] == ranked[0]["free"]]
