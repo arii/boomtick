@@ -206,6 +206,28 @@ def test_relative_score_cut_measured():
     assert vs.drop_low_relative_scores(flat) == flat
     assert vs.drop_low_relative_scores([]) == []
 
+    # Pin (TRUE): BM25 stays dormant on the product index/query path --
+    # update_index never builds it; only the test-only index_files() does.
+    assert "build_bm25_index" not in inspect.getsource(vs.update_index)
+    out = subprocess.run(
+        ["git", "ls-files", "*.py"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    callers = []
+    for rel in out.stdout.splitlines():
+        if rel.startswith("cli/tests/") or rel.startswith("cli/build/"):
+            continue
+        full = os.path.join(REPO_ROOT, rel)
+        with open(full, encoding="utf-8") as fh:
+            for line in fh:
+                if "index_files(" in line and "def index_files" not in line:
+                    callers.append(rel)
+                    break
+    assert callers == []
+
 
 def test_workflow_context_bounded_windows():
     # #1236 claim 3: sliding-window caps, measured 150 -> 100.
