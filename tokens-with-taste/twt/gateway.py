@@ -64,7 +64,7 @@ def retry_seconds(value, default=60):
 
 
 OVERLOAD_STATUSES = (503, 529)
-OVERLOAD_COOLDOWN_DEFAULT_SECONDS = 30
+MIN_FAILURE_COOLDOWN_SECONDS = 60
 MODEL_UNAVAILABLE_STATUSES = (404, 410)
 MODEL_UNAVAILABLE_COOLDOWN_SECONDS = 300
 # A refused catalog candidate is one model, not a whole provider:
@@ -1125,17 +1125,17 @@ class Gateway:
                         attempt["prompt_tokens"] * model["input_price"]
                         + attempt["completion_tokens"] * model["output_price"]
                     )
+                cooldown = max(
+                    MIN_FAILURE_COOLDOWN_SECONDS,
+                    retry_seconds(response.headers.get("Retry-After")),
+                )
                 if response.status_code == 429:
-                    cooldown = retry_seconds(response.headers.get("Retry-After"))
                     self.cool(key, cooldown, "Retry-After cooldown", True)
                     rate_limited = True
                 if 500 <= response.status_code < 600:
                     self.cool(
                         key,
-                        retry_seconds(
-                            response.headers.get("Retry-After"),
-                            default=OVERLOAD_COOLDOWN_DEFAULT_SECONDS,
-                        ),
+                        cooldown,
                         "overload cooldown",
                         False,
                     )
@@ -1180,6 +1180,8 @@ class Gateway:
                     )
                 ):
                     attempt["reason"] = "invalid upstream chat response"
+                    if strong:
+                        self.cool(key, cooldown, "invalid response cooldown", False)
                     continue
                 # Strip thought-block leaks from the live payload before
                 # judging it: Gemma-style models emit literal
@@ -1215,6 +1217,8 @@ class Gateway:
                     attempt["reason"] = (
                         "upstream assistant message has no content, tool_calls or function_call"
                     )
+                    if strong:
+                        self.cool(key, cooldown, "empty response cooldown", False)
                     if any(c.get("finish_reason") == "length" for c in empty):
                         # Reasoning models (Groq gpt-oss) can spend the whole output budget thinking.
                         attempt["reason"] += (

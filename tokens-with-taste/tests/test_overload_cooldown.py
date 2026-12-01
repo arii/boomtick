@@ -8,7 +8,7 @@ import pytest
 from test_gateway import REQUEST, reply, setup
 from test_overload_billing import OBSERVED_529
 from twt.gateway import (
-    OVERLOAD_COOLDOWN_DEFAULT_SECONDS,
+    MIN_FAILURE_COOLDOWN_SECONDS,
     Gateway,
 )
 
@@ -70,12 +70,14 @@ def test_cooldown_expires_after_default_window(store, monkeypatch):
             return httpx.Response(503, json={})
         return httpx.Response(200, json=reply())
 
-    clock = Clock(3, step=OVERLOAD_COOLDOWN_DEFAULT_SECONDS / 2 + 1)
+    clock = Clock(3, step=MIN_FAILURE_COOLDOWN_SECONDS / 2 + 1)
     session(store, configuration, handler, clock)
     assert hosts == ["p0.test", "p1.test", "p1.test", "p0.test"]
 
 
-@pytest.mark.parametrize("retry_after,window", [("120", 120), ("999999", 999999)])
+@pytest.mark.parametrize(
+    "retry_after,window", [("10", 60), ("120", 120), ("999999", 999999)]
+)
 def test_retry_after_is_honored(store, monkeypatch, retry_after, window):
     configuration = setup(store, monkeypatch)
     hosts = []
@@ -191,7 +193,7 @@ def test_list_wrapped_google_503_cooldown_skips_next_request(store, monkeypatch)
 
 
 def test_list_wrapped_google_503_retried_after_default_window(store, monkeypatch):
-    """Documents existing behavior: the 30s default cooldown expires, then Google is retried."""
+    """The default cooldown expires, then Google is retried."""
     configuration = google_setup(store, monkeypatch)
     hosts = []
 
@@ -201,7 +203,7 @@ def test_list_wrapped_google_503_retried_after_default_window(store, monkeypatch
             return httpx.Response(503, json=[GOOGLE_503])
         return httpx.Response(200, json=reply())
 
-    clock = Clock(2, step=OVERLOAD_COOLDOWN_DEFAULT_SECONDS + 1)
+    clock = Clock(2, step=MIN_FAILURE_COOLDOWN_SECONDS + 1)
     session(store, configuration, handler, clock)
     assert hosts == ["google.test", "groq.test", "google.test", "groq.test"]
 
