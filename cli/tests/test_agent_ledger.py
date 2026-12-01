@@ -1,27 +1,17 @@
-"""Unit tests for scripts/agent_ledger.py key-identity behavior.
-
-The Link field doubles as the task key and the store folds
-latest-row-per-key, so two distinct tasks posted with the same URL merge
-in the read view. These tests pin the collision-safe write path:
-`new --link` mints a unique task-<id> key while preserving the URL in the
-note, and legacy `post --link` keeps URL-as-key but warns.
-"""
-
-import importlib.util
 import io
 import json
+import os
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
 
-LEDGER_PATH = Path(__file__).resolve().parents[2] / "scripts" / "agent_ledger.py"
-spec = importlib.util.spec_from_file_location("agent_ledger", LEDGER_PATH)
-assert spec is not None and spec.loader is not None
-agent_ledger = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(agent_ledger)
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import agent_ledger  # noqa: E402
 
 FORM_URL = "https://docs.google.com/forms/d/e/TEST/formResponse"
-URL = "https://github.com/arii/boomtick/pull/1314"
+URL = "https://github.com/org/repo/pull/1"
 
 
 def run_cli(argv):
@@ -34,7 +24,8 @@ def run_cli(argv):
             rc = agent_ledger.main()
     finally:
         sys.argv = old_argv
-    return rc, json.loads(buf.getvalue())
+    out = buf.getvalue().strip()
+    return rc, (json.loads(out) if out else {})
 
 
 def dry(argv):
@@ -69,6 +60,7 @@ def test_post_with_url_link_keeps_legacy_key_but_warns():
     # legacy identity preserved: the URL is still the key
     assert res["fields"]["entry.1391612799"] == URL
     assert "merges under latest-per-key folding" in res["warning"]
+    assert "new --link" in res["warning"]
 
 
 def test_post_without_link_does_not_warn():
@@ -96,6 +88,8 @@ def test_update_and_claim_post_under_the_given_key():
     res = dry(["claim", "--source", "t", "--key", "task-abc123def456"])
     assert res["fields"]["entry.1391612799"] == "task-abc123def456"
     assert res["fields"]["entry.910915240"] == "Act"
+    assert res["fields"]["entry.526880121"] == "claimed by t"
+    assert res["key"] == "task-abc123def456"
 
 
 def test_viewform_share_link_converted_to_formresponse(monkeypatch):
@@ -119,3 +113,56 @@ def test_viewform_share_link_converted_to_formresponse(monkeypatch):
     )
     assert rc == 0
     assert captured["form_url"].endswith("/formResponse")
+
+
+def test_sheet_id_env_enables_direct_append(monkeypatch):
+    monkeypatch.setenv("AGENT_LEDGER_SHEET_ID", "SHEET123")
+    monkeypatch.delenv("AGENT_LEDGER_FORM_URL", raising=False)
+    captured = {}
+
+    def fake_append(sheet_id, source, note, status, link, dry_run):
+        captured.update(
+            sheet_id=sheet_id, source=source, note=note, status=status, link=link
+        )
+        return {"appended": True}
+
+    monkeypatch.setattr(agent_ledger, "append_sheet_row", fake_append)
+    rc, res = run_cli(["--dry-run", "new", "--source", "t", "--note", "direct"])
+    assert rc == 0
+    assert captured["sheet_id"] == "SHEET123"
+    assert res["appended"] is True
+    assert res["key"].startswith("task-")
+
+
+def test_sheet_id_flag_overrides_form_url(monkeypatch):
+    monkeypatch.delenv("AGENT_LEDGER_SHEET_ID", raising=False)
+    captured = {}
+
+    def fake_append(sheet_id, source, note, status, link, dry_run):
+        captured["sheet_id"] = sheet_id
+        return {"appended": True}
+
+    monkeypatch.setattr(agent_ledger, "append_sheet_row", fake_append)
+    rc, res = run_cli(
+        [
+            "--form-url",
+            FORM_URL,
+            "--sheet-id",
+            "FLAG123",
+            "--dry-run",
+            "post",
+            "--source",
+            "t",
+            "--note",
+            "n",
+        ]
+    )
+    assert rc == 0
+    assert captured["sheet_id"] == "FLAG123"
+    assert res["appended"] is True
+
+
+def test_no_form_url_and_no_sheet_id_errors():
+    rc, res = run_cli(["post", "--source", "t", "--note", "n"])
+    assert rc == 1
+    assert "form URL or sheet ID required" in res["error"]
