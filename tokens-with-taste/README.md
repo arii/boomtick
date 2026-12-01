@@ -353,38 +353,12 @@ The Tokens with Taste job in `.github/workflows/ci.yml` installs this explicit
 package and runs pytest on Python 3.11. Tests use `httpx.MockTransport` and ASGI
 transport, with no external network or credentials.
 
-### Strong routing profile
+### Coding waterfall
 
-Send model "route:strong" to prefer stronger models without changing
-"default" or the local-only route. Strong candidates come from the synced
-catalog: for each provider, every catalog model eligible for the request is a
-candidate, using the model ID exactly as that provider catalog entry names
-it, and the capability metadata in that row (chat, tools, JSON, context,
-limits) to decide eligibility. No model is named by hand, and
-"TWT_STRONG_MODELS" is no longer read. The local Ollama model is still
-configured by hand with "TWT_OLLAMA_STRONG_MODEL", an installed local Ollama
-chat model, because Ollama has no catalog row. Run "twt sync" to keep the
-catalog current. Ollama must have cloud disabled. Do not combine this
-mixed-profile service with "TWT_OLLAMA_MODEL", which deliberately keeps the
-entire service local-only.
-
-The strong profile tries the explicitly configured local model first,
-then prefers eligible paid Gemini Pro over Flash, newer numeric versions
-within a tier, and stable releases over previews of the same version.
-Within a provider, larger parameter counts advertised in catalog model IDs
-rank ahead of smaller or unknown counts, after Gemini tier and version
-preferences; price breaks capability ties. Coding candidates exclude
-safeguard, guard, nano and lite variants. The Google and Nebius coding phases
-use the same ranking; the unphased default route remains price-first. Free
-catalog models are excluded from the strong profile so a weak free fallback can't burn a caller
-budget without completing the work. A candidate that refuses, times
-out, or is not eligible is marked unavailable and the cascade moves
-to the next catalog candidate, bounded per provider; a tier reports
-exhausted only after the candidates that can actually serve have
-failed, and fails fast instead of falling back to free models.
-Existing privacy, capabilities, cooldowns, daily budget and
-trace/receipt accounting stay in place.
-
-Remote-server integration example, set in that repository's coder configuration
-(see its `docs/twt-queue.md`): `CODER_STRONG_MODEL=route:strong`.
-This source change does not modify a running host or register models remotely.
+Send `model: "default"` and `X-TwT-Queue-Phase: coding` for agent requests.
+The gateway tries eligible catalog models in blended price order, free first.
+Candidates need tool support and adequate context and output limits; lite,
+guard, safeguard and nano variants are excluded. An unusable response moves to
+the next candidate; malformed requests (400/422) stop. Receipts and the request
+cost ceiling apply to the whole waterfall. `route:strong` uses the same ordering
+and capability requirements, retaining its optional configured local model.

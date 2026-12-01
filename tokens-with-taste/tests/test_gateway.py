@@ -807,7 +807,7 @@ def test_route_stops_after_upstream_4xx(store, monkeypatch, route, status):
     payload, actual, headers = run(
         store, configuration, handler, {**REQUEST, "model": route}
     )
-    if route == "route:strong" and status == 401:
+    if route == "route:strong" and status not in (400, 422):
         assert actual == 200
         assert headers["X-Provider-Used"] == "p1"
         return

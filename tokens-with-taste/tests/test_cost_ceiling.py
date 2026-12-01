@@ -191,7 +191,6 @@ def test_queue_nebius_fallback_respects_ceiling_after_billed_reasoning_only_repl
     store.replace_models(
         "nebius",
         [
-            {**row, "id": "cheap-1.7b", "input_price": 1e-7, "output_price": 1e-7},
             {**row, "id": "nano-30b", "input_price": 1e-7, "output_price": 1e-7},
             {**row, "id": "short-output-27b", "max_output_tokens": 4096},
             {**row, "id": "no-tools-27b", "tools": False},
@@ -214,10 +213,10 @@ def test_queue_nebius_fallback_respects_ceiling_after_billed_reasoning_only_repl
             return httpx.Response(200, json=payload)
         return httpx.Response(200, json=reply())
 
-    response = queue_request(store, config, upstream, "nebius", ceiling)
+    response = queue_request(store, config, upstream, "coding", ceiling)
     assert response.status_code == (200 if can_fall_back else 502)
     trace = store.trace(response.headers["X-Trace-Id"])
-    assert trace["queue_phase"] == "nebius"
+    assert trace["queue_phase"] == "coding"
     first, second, *_ = trace["attempts"]
     assert first["http_status"] == 200
     assert "no content" in first["reason"]

@@ -6,11 +6,10 @@ import time
 import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from ipaddress import ip_address
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import FastAPI, Request
@@ -89,18 +88,10 @@ MODEL_REFUSAL_STATUSES = (403,) + MODEL_UNAVAILABLE_STATUSES
 STRONG_CANDIDATE_ATTEMPTS_PER_PROVIDER = 5
 QUEUE_ROUTE_FEATURE = "queue_routing_phases"
 ROUTED_MODELS = ("default", "route:default", "route:strong")
-_PARAM_SIZE = re.compile(
-    r"(?<![a-z0-9])(?:(\d+(?:\.\d+)?)b|(\d{2,3})m)(?![a-z0-9])", re.IGNORECASE
-)
-_SMALL_TIER = re.compile(
-    r"(?<![a-z0-9])(?:micro|tiny|mini|small)(?![a-z0-9])", re.IGNORECASE
-)
 _NON_CODING_VARIANT = re.compile(
     r"(?<![a-z0-9])(?:lite|tts|image|live|safeguard|guard|nano)(?![a-z0-9])",
     re.IGNORECASE,
 )
-_GEMINI_VERSION = re.compile(r"(?:^|/)gemini-(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-|$)")
-_GEMINI_TIER = re.compile(r"(?:^|/)gemini-(?:(?:\d+\.)*\d+-)?(pro|flash)(?:-|$)")
 GOOGLE_SIGNATURE_CACHE_SIZE = 1024
 # Blended USD per token used only to order paid models: input-heavy agent traffic.
 BLENDED_INPUT_WEIGHT = 0.8
@@ -120,40 +111,10 @@ def model_rank(model):
     # Price only, no static free tier: the catalog normalizes free
     # models to 0.0 prices, so they lead on merit. Unknown prices sort
     # last instead of jumping the queue on a free flag.
-    version = _GEMINI_VERSION.search(model["id"])
     return (
         blended_price(model),
         model["input_price"] if model["input_price"] is not None else float("inf"),
-        tuple(-int(part or 0) for part in version.groups()) if version else (0, 0, 0),
         model["id"],
-    )
-
-
-def parameter_billions(model_id):
-    return max(
-        (float(b) if b else float(m) / 1000 for b, m in _PARAM_SIZE.findall(model_id)),
-        default=0,
-    )
-
-
-def capability_rank(model):
-    model_id = model["id"].lower()
-    tier = _GEMINI_TIER.search(model_id)
-    version = _GEMINI_VERSION.search(model_id)
-    return (
-        {"pro": 0, "flash": 1}.get(tier[1] if tier else "", 2),
-        tuple(-int(part or 0) for part in version.groups()) if version else (0, 0, 0),
-        "preview" in model_id.split("-"),
-        -parameter_billions(model_id),
-    )
-
-
-def overload_cooldown(response):
-    """Bounded cooldown seconds after an overload status: Retry-After when sent, else a short default, capped."""
-    if response.headers.get("Retry-After") is None:
-        return OVERLOAD_COOLDOWN_DEFAULT_SECONDS
-    return min(
-        OVERLOAD_COOLDOWN_MAX_SECONDS, retry_seconds(response.headers["Retry-After"])
     )
 
 
@@ -234,36 +195,13 @@ def upstream_cooldown(response, payload, openrouter=False):
     return min(delay, COOLDOWN_TTL_MAX_SECONDS)
 
 
-def google_quota_window(payload, now):
-    error = payload.get("error")
-    if not isinstance(error, dict) or error.get("status") != "RESOURCE_EXHAUSTED":
-        return None
-    details = error.get("details")
-    for detail in details if isinstance(details, list) else ():
-        if not isinstance(detail, dict) or detail.get("@type") != (
-            "type.googleapis.com/google.rpc.QuotaFailure"
-        ):
-            continue
-        violations = detail.get("violations")
-        for violation in violations if isinstance(violations, list) else ():
-            if not isinstance(violation, dict):
-                continue
-            quota = re.sub(
-                r"[^a-z]",
-                "",
-                f"{violation.get('quotaId')} {violation.get('quotaMetric')}".lower(),
-            )
-            if (
-                "perday" in quota
-                or "daily" in quota
-                or ("freetier" in quota and "perminute" not in quota)
-            ):
-                pacific = now.astimezone(ZoneInfo("America/Los_Angeles"))
-                reset = (pacific + timedelta(days=1)).replace(
-                    hour=0, minute=0, second=0, microsecond=0
-                )
-                return (reset.astimezone(UTC) - now).total_seconds()
-    return None
+def overload_cooldown(response):
+    """Bounded cooldown seconds after an overload status: Retry-After when sent, else a short default, capped."""
+    if response.headers.get("Retry-After") is None:
+        return OVERLOAD_COOLDOWN_DEFAULT_SECONDS
+    return min(
+        OVERLOAD_COOLDOWN_MAX_SECONDS, retry_seconds(response.headers["Retry-After"])
+    )
 
 
 TPM_LIMIT = re.compile(
@@ -335,16 +273,13 @@ def estimate_request_tokens(body):
     return -(-chars // 4) + output
 
 
-def coding_model(model, body, *, queue=False):
+def coding_model(model, body):
     model_id = model["id"].lower()
     if (
         model_id in {"auto", "free"}
         or model_id.endswith(("/auto", "/free"))
         or _NON_CODING_VARIANT.search(model_id)
     ):
-        return False
-    size = parameter_billions(model_id)
-    if 0 < size < 14 or (queue and _SMALL_TIER.search(model_id)):
         return False
     output = model.get("max_output_tokens")
     requested = [
@@ -399,7 +334,7 @@ def eligible_models(catalog, provider, body, queue_phase=None):
             and (
                 not body.get("tools")
                 or provider["id"] == "ollama"
-                or coding_model(m, body, queue=True)
+                or coding_model(m, body)
             )
         ]
     elif queue_phase == "nebius":
@@ -412,7 +347,7 @@ def eligible_models(catalog, provider, body, queue_phase=None):
             and m.get("input_price") is not None
             and m.get("output_price") is not None
             and (m["input_price"] > 0 or m["output_price"] > 0)
-            and coding_model(m, body, queue=True)
+            and coding_model(m, body)
         ]
     elif queue_phase == "google":
         candidates = [
@@ -424,22 +359,11 @@ def eligible_models(catalog, provider, body, queue_phase=None):
             and m.get("input_price") is not None
             and m.get("output_price") is not None
             and (m["input_price"] > 0 or m["output_price"] > 0)
-            and coding_model(m, body, queue=True)
-        ]
-    elif strong_route and provider["id"] != "ollama":
-        # Strong is the paid tier: exclude $0-priced models even when they
-        # are not flagged free. They sort first on price, 200 with unusable
-        # output, and starve paid models that could complete the work.
-        # (Unknown prices are refused at reserve under a ceiling anyway.)
-        candidates = [
-            m
-            for m in candidates
-            if not m.get("free")
-            and ((m.get("input_price") or 0) > 0 or (m.get("output_price") or 0) > 0)
-            and m["tools"]
             and coding_model(m, body)
         ]
-    elif default_route and not strong_route and provider.get("free_only"):
+    elif (strong_route or queue_phase == "coding") and provider["id"] != "ollama":
+        candidates = [m for m in candidates if m["tools"] and coding_model(m, body)]
+    elif default_route and provider.get("free_only"):
         candidates = [m for m in candidates if m["free"]]
     if body.get("tools"):
         candidates = [m for m in candidates if m["tools"]]
@@ -692,7 +616,6 @@ class Gateway:
         # wait=True entries (429, transport) may sleep then retry; the
         # rest skip the model outright. Later deadlines win on overlap.
         self.cooldowns = {}
-        self.provider_quota_resets = {}
         # (provider, model) -> smallest estimated size upstream rejected with HTTP 413.
         self.too_large = {}
         # (provider, model) -> TPM limit Groq stated in an error body.
@@ -1055,33 +978,22 @@ class Gateway:
                 trace["http_status"] = 500
                 self.store.save_trace(trace)
                 return trace["response"], 500, trace_headers(trace)
-        strong_route = body.get("model") == "route:strong"
-
-        def candidate_rank(model):
-            capability = (
-                capability_rank(model)
-                if strong_route or queue_phase in ("google", "nebius")
-                else ()
+        coding = queue_phase == "coding" or (
+            queue_phase is None and body.get("model") == "route:strong"
+        )
+        ordered = order_providers(route_providers, catalog, body, privacy, queue_phase)
+        if coding:
+            ranked = sorted(
+                (
+                    (provider, model)
+                    for provider in ordered
+                    for model in eligible_models(catalog, provider, body, queue_phase)
+                ),
+                key=lambda pair: model_rank(pair[1])[:2],
             )
-            return (*capability, *model_rank(model))
-
-        if strong_route:
-
-            def provider_rank(provider):
-                if provider["id"] == "ollama":
-                    return (-1,)
-                candidates = eligible_models(catalog, provider, body, queue_phase)
-                best = min(candidates, key=candidate_rank, default=None)
-                if best is not None and capability_rank(best)[0] < 2:
-                    return candidate_rank(best)[:-1]
-                return (2,)
-
-            ordered = sorted(route_providers, key=provider_rank)
+            pending = deque((provider, model["id"]) for provider, model in ranked)
         else:
-            ordered = order_providers(
-                route_providers, catalog, body, privacy, queue_phase
-            )
-        pending = deque(ordered)
+            pending = deque((provider, None) for provider in ordered)
         retried = set()
         rate_deadlines = []
         hard_failure = False
@@ -1091,12 +1003,12 @@ class Gateway:
         rate_retry_sent = False
         waited = 0
         queue_attempted = defaultdict(set)
-        timeout_retry_model = None
-        empty_model = None
-        while not rate_retry_sent and (
+        failed_providers = set()
+        while (coding or not rate_retry_sent) and (
             pending
             or (
                 routed
+                and not coding
                 and not queue_phase
                 and rate_deadlines
                 and not hard_failure
@@ -1122,10 +1034,16 @@ class Gateway:
                 if delay > 0:
                     await self.sleep(delay)
                     waited += delay
-                pending.extend(ordered)
+                pending.extend((provider, None) for provider in ordered)
                 replayed = True
                 continue
-            provider = pending.popleft()
+            provider, candidate_id = pending.popleft()
+            if provider["id"] in failed_providers or (
+                coding
+                and len(queue_attempted[provider["id"]])
+                >= STRONG_CANDIDATE_ATTEMPTS_PER_PROVIDER
+            ):
+                continue
             attempt = {
                 "provider": provider["id"],
                 "model": None,
@@ -1145,13 +1063,6 @@ class Gateway:
             if provider["id"] in disabled_providers():
                 attempt["reason"] = "disabled by account policy"
                 continue
-            if (
-                strong_route
-                and self.provider_quota_resets.get(provider["id"], 0) > self.clock()
-            ):
-                attempt["reason"] = "upstream provider quota exhausted until reset"
-                hard_failure = True
-                continue
             missing_keys = missing(provider)
             if missing_keys:
                 absent.update(missing_keys)
@@ -1163,22 +1074,20 @@ class Gateway:
                 attempt["reason"] = "strict privacy excluded"
                 continue
             candidates = eligible_models(catalog, provider, body, queue_phase)
-            if timeout_retry_model is not None:
-                candidates = [m for m in candidates if m["id"] == timeout_retry_model]
+            if candidate_id is not None:
+                candidates = [
+                    model for model in candidates if model["id"] == candidate_id
+                ]
             if not candidates:
                 attempt["reason"] = (
                     "no synced eligible chat model matching requested model/free-tier/tools/JSON capabilities; run twt sync"
                 )
                 continue
             size = estimate_request_tokens(body)
-            ranked = sorted(candidates, key=candidate_rank)
+            ranked = sorted(candidates, key=model_rank)
             # Fall back only within the top model's free/paid class so a provider
             # ordered as free never reaches a paid model ahead of other free providers.
             ranked = [m for m in ranked if m["free"] == ranked[0]["free"]]
-            ranked = [m for m in ranked if (provider["id"], m["id"]) != empty_model]
-            if not ranked:
-                attempt["reason"] = "no eligible model after empty upstream response"
-                continue
             attempt["model"] = ranked[0]["id"]
             google_history = None
             if provider["id"] == "google":
@@ -1250,13 +1159,15 @@ class Gateway:
             # next candidate instead of retrying the same one. The replay path
             # still works: with nothing untried left, selection falls back
             # to the tried model above.
-            attempted.add(model["id"])
+            if not coding:
+                attempted.add(model["id"])
             if (
                 queue_phase
+                and not coding
                 and len(attempted) < STRONG_CANDIDATE_ATTEMPTS_PER_PROVIDER
                 and any(candidate["id"] not in attempted for candidate in ranked)
             ):
-                pending.appendleft(provider)
+                pending.appendleft((provider, None))
             reason, delay, reservation = await self.reserve(
                 model,
                 key,
@@ -1347,6 +1258,7 @@ class Gateway:
                         if reservation in window:
                             window.remove(reservation)
                     continue
+            attempted.add(model["id"])
             attempt["called"] = True
             rate_retry_sent = upstream_rate_limited
             if free_model:
@@ -1398,17 +1310,6 @@ class Gateway:
                         self.too_large[key] = min(self.too_large.get(key, size), size)
                     attempt["reason"] = "upstream HTTP 413 request too large"
                 if response.status_code == 429:
-                    if strong_route and provider["id"] == "google":
-                        window = google_quota_window(payload, datetime.now(UTC))
-                        if window is not None:
-                            self.provider_quota_resets[provider["id"]] = (
-                                self.clock() + window
-                            )
-                            attempt["reason"] = (
-                                "upstream HTTP 429: provider quota exhausted until reset"
-                            )
-                            hard_failure = True
-                            continue
                     upstream_rate_limited = True
                     cooldown = upstream_cooldown(
                         response, payload, provider["id"] == "openrouter"
@@ -1422,9 +1323,11 @@ class Gateway:
                         cooldown = details[3] or cooldown
                     self.cool(key, cooldown, "Retry-After cooldown", True)
                     rate_deadlines.append(self.cooldowns[key][0])
+                    if coding:
+                        failed_providers.add(provider["id"])
                     if not routed and model["free"] and key not in retried:
                         retried.add(key)
-                        pending.appendleft(provider)
+                        pending.appendleft((provider, None))
                 if response.status_code in OVERLOAD_COOLDOWN_STATUSES:
                     self.cool(
                         key, overload_cooldown(response), "overload cooldown", False
@@ -1435,10 +1338,11 @@ class Gateway:
                     )
                     if (
                         routed
+                        and not coding
                         and not queue_phase
                         and self._has_next_catalog_model(provider, ranked, trace)
                     ):
-                        pending.appendleft(provider)
+                        pending.appendleft((provider, None))
                     continue
                 if response.status_code >= 500:
                     attempt["reason"] = f"upstream HTTP {response.status_code}"
@@ -1498,29 +1402,14 @@ class Gateway:
                     if not attempt["reason"]:
                         prefix = "upstream" if routed else "non-retryable upstream"
                         attempt["reason"] = f"{prefix} HTTP {response.status_code}"
-                    error = payload.get("error")
-                    provider_auth_failed = response.status_code == 401 or (
-                        response.status_code == 403
-                        and (
-                            refusal == KEY_LIMIT_REFUSAL
-                            or (
-                                isinstance(error, dict)
-                                and (
-                                    error.get("status") == "UNAUTHENTICATED"
-                                    or error.get("code")
-                                    in (
-                                        "invalid_api_key",
-                                        "invalid_token",
-                                        "authentication_error",
-                                    )
-                                )
-                            )
-                        )
-                    )
-                    if strong_route and (
-                        provider_auth_failed or response.status_code == 413
-                    ):
-                        pending = deque(p for p in pending if p["id"] != provider["id"])
+                    if coding and response.status_code not in (400, 422):
+                        if response.status_code in (
+                            401,
+                            403,
+                            402,
+                            413,
+                        ) or payment_required(payload):
+                            failed_providers.add(provider["id"])
                         continue
                     if not routed:
                         response_payload = payload
@@ -1538,6 +1427,8 @@ class Gateway:
                     )
                 ):
                     attempt["reason"] = "invalid upstream chat response"
+                    if coding:
+                        continue
                     break
                 # Strip thought-block leaks from the live payload before
                 # judging it: Gemma-style models emit literal
@@ -1579,25 +1470,15 @@ class Gateway:
                             " before any visible output; raise max_tokens or lower"
                             " reasoning effort)"
                         )
-                    if (
-                        strong_route
-                        and response.status_code == 200
-                        and len(empty) == len(payload["choices"])
-                        and empty_model is None
-                        and timeout_retry_model is None
-                    ):
-                        empty_model = key
-                        if (
-                            not pending or pending[0]["id"] != provider["id"]
-                        ) and self._has_next_catalog_model(provider, ranked, trace):
-                            pending.appendleft(provider)
-                        rate_retry_sent = False
+                    if coding:
                         continue
                     break
                 if routed and unoffered_tool_names(body, payload):
                     attempt["reason"] = (
                         "upstream HTTP 200: model called a tool not in request.tools"
                     )
+                    if coding:
+                        continue
                     break
                 normalize_tool_arguments(payload)
                 bound_tool_calls(payload)
@@ -1623,12 +1504,8 @@ class Gateway:
                 attempt["reason"] = (
                     "timeout" if timed_out else "upstream connection error"
                 )
-                if timed_out and strong_route:
-                    if timeout_retry_model is not None or rate_retry_sent:
-                        break
-                    timeout_retry_model = model["id"]
-                    pending.clear()
-                    pending.append(provider)
+                if coding:
+                    failed_providers.add(provider["id"])
                     continue
                 if model["free"]:
                     self.cool(key, 300, "transport failure cooldown", True)
@@ -1637,7 +1514,7 @@ class Gateway:
                     and not queue_phase
                     and self._has_next_catalog_model(provider, ranked, trace)
                 ):
-                    pending.appendleft(provider)
+                    pending.appendleft((provider, None))
             finally:
                 if attempt["http_status"] != 429:
                     hard_failure = True
@@ -1861,10 +1738,10 @@ def create_app(store=None, client=None, configuration=None):
             body["routing_decision"] = request.headers.get("X-Routing-Decision")
         queue_phase = request.headers.get("X-TwT-Queue-Phase")
         if queue_phase is not None and (
-            queue_phase not in ("free", "google", "nebius")
+            queue_phase not in ("free", "google", "nebius", "coding")
             or body.get("model", "default") not in ROUTED_MODELS
             or body.get("provider_models")
-            or max_cost is None
+            or (queue_phase != "coding" and max_cost is None)
             or (queue_phase == "free" and max_cost != 0)
             or (queue_phase in ("google", "nebius") and max_cost <= 0)
         ):

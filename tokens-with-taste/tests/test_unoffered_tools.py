@@ -100,14 +100,14 @@ def test_requests_without_tools_are_not_checked(store, monkeypatch):
     assert store.trace(headers["X-Trace-Id"])["attempts"][0]["reason"] == "success"
 
 
-def test_route_strong_unoffered_tool_stops(store, monkeypatch):
+def test_route_strong_skips_unoffered_tool(store, monkeypatch):
     config = setup(store, monkeypatch)
     handler, _seen = calls_to({("p0.test", "chat"): BAD, ("p1.test", "chat"): GOOD})
     _, status, headers = run(store, config, handler, {**BODY, "model": "route:strong"})
     trace = store.trace(headers["X-Trace-Id"])
-    assert status == 502 and trace["provider"] == "p0"
+    assert status == 200 and trace["provider"] == "p1"
     assert trace["attempts"][0]["reason"] == REASON
-    assert trace["cost_usd"] == pytest.approx(COST)
+    assert trace["attempts"][0]["cost_usd"] == pytest.approx(COST)
 
 
 def test_one_unoffered_call_rejects_the_whole_mixed_response(store, monkeypatch):

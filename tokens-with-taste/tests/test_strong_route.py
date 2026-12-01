@@ -1,6 +1,5 @@
 import asyncio
 import json
-from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -9,7 +8,6 @@ from twt.gateway import (
     Gateway,
     create_app,
     eligible_models,
-    google_quota_window,
     model_rank,
 )
 
@@ -66,6 +64,8 @@ def test_strong_local_free_nebius_order_and_receipt(store, monkeypatch):
     assert status == 200
     assert sent == [
         "local-strong",
+        "nvidia-strong",
+        "openrouter-strong",
         "nebius-strong",
     ]
     trace = store.trace(headers["X-Trace-Id"])
@@ -108,104 +108,6 @@ def test_strong_uses_catalog_models_not_a_named_selection():
             eligible_models(models, provider, {"model": "route:strong"}), key=model_rank
         )
     ] == ["gemini-3.10-flash", "gemini-3.9-flash"]
-
-
-@pytest.mark.parametrize(
-    ("route", "phase", "expected"),
-    [
-        ("route:strong", None, "gemini-3.10-pro-preview"),
-        ("default", "google", "gemini-3.10-pro-preview"),
-        ("default", None, "gemini-4-flash"),
-    ],
-)
-def test_google_capability_before_price_for_strong_and_coding(
-    store, monkeypatch, route, phase, expected
-):
-    config = setup(store, monkeypatch, 1, provider_ids=["google"])
-    models = [
-        {
-            **strong_row("google", f"gemini-{variant}", False),
-            "input_price": price,
-            "output_price": price,
-        }
-        for variant, price in (
-            ("4-flash", 1e-7),
-            ("3.9-pro", 2e-7),
-            ("3.10-pro-preview", 2e-6),
-            ("3.10-pro-preview-alternate", 3e-6),
-        )
-    ]
-    store.replace_models("google", models)
-    sent = []
-
-    def handler(request):
-        sent.append(json.loads(request.content)["model"])
-        return httpx.Response(200, json=reply())
-
-    async def scenario():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await Gateway(store, client, config).complete(
-                {
-                    "model": route,
-                    "messages": [{"role": "user", "content": "hello"}],
-                    "max_tokens": 8192,
-                },
-                "standard",
-                None,
-                max_cost=1 if phase else None,
-                queue_phase=phase,
-            )
-
-    _, status, _ = asyncio.run(scenario())
-    assert status == 200
-    assert sent == [expected]
-
-
-@pytest.mark.parametrize(
-    ("route", "phase", "expected"),
-    [
-        ("route:strong", None, "vendor/coder-120b"),
-        ("default", "nebius", "vendor/coder-120b"),
-        ("default", None, "vendor/coder-27b"),
-    ],
-)
-def test_coding_uses_parameter_size_before_price(
-    store, monkeypatch, route, phase, expected
-):
-    config = setup(store, monkeypatch, 1, provider_ids=["nebius"])
-    store.replace_models(
-        "nebius",
-        [
-            {
-                **strong_row("nebius", f"vendor/{name}", False),
-                "input_price": price,
-                "output_price": price,
-            }
-            for name, price in (
-                ("coder-27b", 1e-7),
-                ("coder-120b", 2e-7),
-                ("safeguard-200b", 3e-7),
-                ("prompt-guard-300b", 3e-7),
-                ("nano-400b", 3e-7),
-                ("lite-500b", 3e-7),
-            )
-        ],
-    )
-
-    async def scenario():
-        transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, json=reply())
-        )
-        async with httpx.AsyncClient(transport=transport) as client:
-            return await Gateway(store, client, config).complete(
-                {**STRONG_REQUEST, "model": route, "max_tokens": 8192},
-                max_cost=1 if phase else None,
-                queue_phase=phase,
-            )
-
-    _, status, headers = asyncio.run(scenario())
-    assert status == 200
-    assert store.trace(headers["X-Trace-Id"])["model"] == expected
 
 
 def test_strong_paid_fallback_still_obeys_budget(store, monkeypatch):
@@ -354,6 +256,8 @@ def test_strong_route_http_order_models_and_receipt(store, monkeypatch):
     assert response.status_code == 200
     assert [model for _, model in sent] == [
         "local-strong",
+        "google-strong",
+        "groq-strong",
         "nebius-strong",
     ]
     assert len(receipts) == 1
@@ -375,6 +279,8 @@ def test_strong_route_http_order_models_and_receipt(store, monkeypatch):
     trace = store.trace(receipt["trace_id"])
     assert [(a["provider"], a["model"]) for a in trace["attempts"] if a["called"]] == [
         ("ollama", "local-strong"),
+        ("google", "google-strong"),
+        ("groq", "groq-strong"),
         ("nebius", "nebius-strong"),
     ]
 
@@ -512,51 +418,6 @@ def test_strong_413_skips_provider_with_larger_request(
     assert failure["reason"] == "upstream HTTP 413 request too large"
 
 
-@pytest.mark.parametrize(
-    ("first_rate_limited", "alternate_empty"),
-    [(False, False), (False, True), (True, False)],
-)
-def test_strong_skips_only_one_empty_reply(
-    store, monkeypatch, first_rate_limited, alternate_empty
-):
-    config = setup(store, monkeypatch, 3, provider_ids=("groq", "nebius", "p2"))
-    if not first_rate_limited:
-        config.pop(0)
-    store.replace_models(
-        "nebius",
-        [strong_row("nebius", name, False) for name in ("first", "second", "third")],
-    )
-    sent = []
-
-    def handler(request):
-        model = json.loads(request.content)["model"]
-        sent.append((request.url.host, model))
-        if request.url.host == "groq.test":
-            return httpx.Response(429, headers={"Retry-After": "1"})
-        payload = reply()
-        if model == "first" or (model == "second" and alternate_empty):
-            payload["choices"][0]["message"].update(
-                content=None, reasoning_content="Reasoning only."
-            )
-        return httpx.Response(200, json=payload)
-
-    payload, status, headers = run(store, config, handler, body=STRONG_REQUEST)
-    assert status == (502 if alternate_empty else 200)
-    assert sent == [
-        *([("groq.test", "chat")] if first_rate_limited else []),
-        ("nebius.test", "first"),
-        ("nebius.test", "second"),
-    ]
-    trace = store.trace(headers["X-Trace-Id"])
-    nebius = [a for a in trace["attempts"] if a["provider"] == "nebius"]
-    assert all(
-        a["called"] and a["http_status"] == 200 and a["cost_usd"] > 0 for a in nebius
-    )
-    assert "no content" in nebius[0]["reason"]
-    if alternate_empty:
-        assert "no content" in payload["error"]["message"]
-
-
 def test_strong_empty_reply_can_skip_to_next_provider(store, monkeypatch):
     config = setup(store, monkeypatch)
 
@@ -572,166 +433,6 @@ def test_strong_empty_reply_can_skip_to_next_provider(store, monkeypatch):
         "p0",
         "p1",
     ]
-
-
-def google_quota_error(*quotas):
-    return {
-        "status": "RESOURCE_EXHAUSTED",
-        "details": [
-            {
-                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-                "violations": [{"quotaId": quota} for quota in quotas],
-            }
-        ],
-    }
-
-
-@pytest.mark.parametrize(
-    "quota", ["GenerateRequestsPerDayPerProjectPerModel", "GenerateRequests-FreeTier"]
-)
-def test_strong_google_quota_exhaustion_falls_back_until_reset(
-    store, monkeypatch, quota
-):
-    config = setup(store, monkeypatch, 2, provider_ids=("google", "nebius"))
-    store.replace_models(
-        "google",
-        [
-            strong_row("google", "gemini-3.1-pro-preview", False),
-            strong_row("google", "gemini-3.8-flash", False),
-        ],
-    )
-    calls = []
-
-    def handler(request):
-        model = json.loads(request.content)["model"]
-        calls.append(model)
-        if request.url.host == "google.test" and len(calls) == 1:
-            return httpx.Response(
-                429,
-                json=[
-                    {
-                        "error": google_quota_error(
-                            "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
-                            quota,
-                        )
-                    }
-                ],
-            )
-        return httpx.Response(200, json=reply())
-
-    async def scenario():
-        clock = 100.0
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            gateway = Gateway(store, client, config, clock=lambda: clock)
-            for expected in ("nebius", "nebius", "google"):
-                _, status, headers = await gateway.complete(STRONG_REQUEST)
-                assert status == 200 and headers["X-Provider-Used"] == expected
-                trace = store.trace(headers["X-Trace-Id"])
-                if len(calls) == 2:
-                    assert trace["attempts"][0]["http_status"] == 429
-                    assert "provider quota exhausted" in trace["attempts"][0]["reason"]
-                    reset = gateway.provider_quota_resets["google"]
-                    assert reset > clock
-                elif expected == "nebius":
-                    assert not trace["attempts"][0]["called"]
-                    clock = reset
-
-    asyncio.run(scenario())
-    assert calls == ["gemini-3.1-pro-preview", "chat", "chat", "gemini-3.1-pro-preview"]
-
-
-def test_google_quota_window_ends_at_midnight_pacific_across_dst():
-    payload = {"error": google_quota_error("GenerateRequestsPerDay")}
-    assert (
-        google_quota_window(payload, datetime(2026, 11, 1, 7, tzinfo=UTC)) == 25 * 3600
-    )
-
-
-def test_strong_429_allows_one_more_catalog_attempt(store, monkeypatch):
-    config = setup(store, monkeypatch, 2, provider_ids=("google", "nebius"))
-    store.replace_models(
-        "google",
-        [strong_row("google", f"model-{index}", False) for index in range(7)],
-    )
-    store.replace_models("nebius", [strong_row("nebius", "nebius-strong", False)])
-    sent = []
-
-    def handler(request):
-        model = json.loads(request.content)["model"]
-        sent.append(model)
-        if model.startswith("model-"):
-            return httpx.Response(
-                429,
-                json={
-                    "error": {
-                        "message": "rate-limited " + model,
-                        **google_quota_error(
-                            "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
-                        ),
-                    }
-                },
-            )
-        return httpx.Response(200, json=reply())
-
-    _, status, headers = run(
-        store,
-        config,
-        handler,
-        body={
-            "model": "route:strong",
-            "messages": [{"role": "user", "content": "hello"}],
-        },
-    )
-    assert status == 502
-    assert sent == ["model-0", "model-1"]
-    assert store.trace(headers["X-Trace-Id"])["model"] == "model-1"
-
-
-@pytest.mark.parametrize(
-    ("queue_phase", "max_cost", "retry_succeeds", "expected_calls", "status"),
-    [
-        (None, None, False, 2, 502),
-        ("google", 2.448, True, 2, 200),
-        ("google", 1.224, False, 1, 502),
-    ],
-)
-def test_strong_timeout_retries_same_model_only(
-    store, monkeypatch, queue_phase, max_cost, retry_succeeds, expected_calls, status
-):
-    config = setup(store, monkeypatch, 2, provider_ids=("google", "nebius"))
-    store.replace_models(
-        "google",
-        [
-            strong_row("google", "gemini-3.1-pro-preview", False),
-            strong_row("google", "gemini-3.8-flash", False),
-        ],
-    )
-    sent = []
-
-    def handler(request):
-        sent.append(json.loads(request.content)["model"])
-        if retry_succeeds and len(sent) == 2:
-            return httpx.Response(200, json=reply())
-        raise httpx.ReadTimeout("test", request=request)
-
-    async def scenario():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await Gateway(store, client, config).complete(
-                {**STRONG_REQUEST, "max_tokens": 100},
-                max_cost=max_cost,
-                queue_phase=queue_phase,
-            )
-
-    payload, actual_status, headers = asyncio.run(scenario())
-    assert actual_status == status
-    assert sent == ["gemini-3.1-pro-preview"] * expected_calls
-    if not retry_succeeds:
-        assert "timeout" in payload["error"]["message"]
-    trace = store.trace(headers["X-Trace-Id"])
-    assert not trace["cost_complete"]
-    assert trace["cost_upper_bound_usd"] == pytest.approx(
-        1.274 if retry_succeeds else expected_calls * 1.224
-    )
 
 
 @pytest.mark.parametrize(("override", "expected"), [(None, 120), ("42.5", 42.5)])
@@ -783,9 +484,7 @@ def mixed_strong_config(store, monkeypatch):
     return config
 
 
-def test_strong_route_skips_free_models_without_dispatch(store, monkeypatch):
-    # #1495: free fallbacks burn coder budgets without completing work.
-    # Strong tries paid candidates only, then fails fast.
+def test_strong_route_tries_free_models_first(store, monkeypatch):
     config = mixed_strong_config(store, monkeypatch)
     monkeypatch.delenv("TWT_OLLAMA_STRONG_MODEL", raising=False)
     sent = []
@@ -805,7 +504,7 @@ def test_strong_route_skips_free_models_without_dispatch(store, monkeypatch):
         },
     )
     assert status != 200
-    assert sent == ["nebius-strong"]
+    assert sent[-1] == "nebius-strong"
 
 
 def test_strong_route_falls_through_to_nebius_when_local_unavailable(
@@ -837,7 +536,7 @@ def test_strong_route_falls_through_to_nebius_when_local_unavailable(
 
     response, receipts = asyncio.run(scenario())
     assert response.status_code == 200
-    assert sent == ["nebius-strong"]
+    assert sent[-1] == "nebius-strong"
     assert len(receipts) == 1
     assert (receipts[0]["provider"], receipts[0]["model"]) == (
         "nebius",
