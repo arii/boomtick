@@ -154,7 +154,18 @@ def google_setup(store, monkeypatch):
     return setup(store, monkeypatch, provider_ids=("google", "groq"))
 
 
-def test_google_daily_quota_only_cools_the_selected_model(store, monkeypatch):
+@pytest.mark.parametrize(
+    "quota_id, retry_delay, retry_after, seconds",
+    [
+        ("RequestsPerDay", None, None, 86400),
+        ("RequestsPerMinute", None, None, 60),
+        ("RequestsPerDay", "121.5s", None, 121.5),
+        ("RequestsPerDay", None, "180", 180),
+    ],
+)
+def test_google_quota_only_cools_the_selected_model(
+    store, monkeypatch, quota_id, retry_delay, retry_after, seconds
+):
     configuration = setup(store, monkeypatch, count=1, provider_ids=("google",))
     primary = store.models()[0]
     store.replace_models(
@@ -165,8 +176,13 @@ def test_google_daily_quota_only_cools_the_selected_model(store, monkeypatch):
     def handler(request):
         requests.append(json.loads(request.content)["model"])
         if len(requests) == 1:
-            quota = {"details": [{"violations": [{"quotaId": "RequestsPerDay"}]}]}
-            return httpx.Response(429, json={"error": quota})
+            details = [{"violations": [{"quotaId": quota_id}]}]
+            if retry_delay:
+                details.append({"retryDelay": retry_delay})
+            headers = {"Retry-After": retry_after} if retry_after else {}
+            return httpx.Response(
+                429, json={"error": {"details": details}}, headers=headers
+            )
         return httpx.Response(200, json=reply())
 
     async def scenario():
@@ -175,8 +191,12 @@ def test_google_daily_quota_only_cools_the_selected_model(store, monkeypatch):
             gateway = Gateway(store, client, configuration, clock=lambda: clock[0])
             body = {**REQUEST, "model": "route:strong"}
             for expected in (502, 200, 200):
-                _, status, headers = await gateway.complete(body)
+                payload, status, headers = await gateway.complete(body)
                 assert status == expected
+                if status == 502:
+                    assert payload["error"]["retry_at"] == pytest.approx(
+                        gateway.cooldown_time() + seconds, abs=0.001, rel=0
+                    )
                 trace = store.trace(headers["X-Trace-Id"])
                 assert len(trace["attempts"]) == 1 and trace["attempts"][0]["called"]
                 assert trace["attempts"][0]["http_status"] == (
@@ -185,7 +205,7 @@ def test_google_daily_quota_only_cools_the_selected_model(store, monkeypatch):
                 assert (
                     store.provider_cooldown("google", gateway.cooldown_time()) is None
                 )
-                clock[0] += MIN_FAILURE_COOLDOWN_SECONDS / 2 + 1
+                clock[0] += seconds / 2 + 1
 
     asyncio.run(scenario())
     assert requests == ["chat", "other", "chat"]

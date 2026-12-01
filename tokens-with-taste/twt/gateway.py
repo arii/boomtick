@@ -305,9 +305,40 @@ def settle_trace_cost(trace):
     return called
 
 
-def provider_retry_at(response, payload, current):
-    if response.headers.get("Retry-After") is not None:
-        return current + retry_seconds(response.headers["Retry-After"], default=86400)
+def quota_retry_seconds(response, payload, current):
+    delay = retry_seconds(response.headers.get("Retry-After"), default=None)
+    delays = [] if delay is None else [delay]
+    daily = False
+    error = payload.get("error")
+    details = error.get("details") if isinstance(error, dict) else None
+    for detail in details if isinstance(details, list) else ():
+        if not isinstance(detail, dict):
+            continue
+        if (
+            isinstance(raw := detail.get("retryDelay"), str)
+            and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?s", raw)
+            and (seconds := retry_seconds(raw[:-1], default=None)) is not None
+        ):
+            delays.append(seconds)
+        violations = detail.get("violations")
+        for violation in violations if isinstance(violations, list) else ():
+            if isinstance(violation, dict):
+                dimensions = " ".join(
+                    str(violation.get(key, ""))
+                    for key in ("quotaId", "quotaDimensions")
+                ).lower()
+                daily |= "perday" in dimensions or "daily" in dimensions
+    if delays:
+        return max(MIN_FAILURE_COOLDOWN_SECONDS, *delays)
+    if daily:
+        return max(
+            MIN_FAILURE_COOLDOWN_SECONDS,
+            quota_reset_at(response, payload, current) - current,
+        )
+    return MIN_FAILURE_COOLDOWN_SECONDS
+
+
+def quota_reset_at(response, payload, current):
     error = payload.get("error")
     metadata = error.get("metadata") if isinstance(error, dict) else None
     embedded = metadata.get("headers") if isinstance(metadata, dict) else None
@@ -326,6 +357,12 @@ def provider_retry_at(response, payload, current):
             if reset > current:
                 return reset
     return current + 86400
+
+
+def provider_retry_at(response, payload, current):
+    if response.headers.get("Retry-After") is not None:
+        return current + retry_seconds(response.headers["Retry-After"], default=86400)
+    return quota_reset_at(response, payload, current)
 
 
 _UNPARSEABLE = object()
@@ -627,6 +664,8 @@ class Gateway:
         size = estimate_request_tokens(body)
         disabled = disabled_providers()
         paid_block = None
+        retry_at = []
+        current = self.cooldown_time()
         best = None
         best_rank = None
         paid_available = (
@@ -637,7 +676,6 @@ class Gateway:
             if (
                 provider_id in disabled
                 or missing(provider)
-                or self.store.provider_cooldown(provider_id, self.cooldown_time())
                 or (
                     privacy == "strict"
                     and (
@@ -647,18 +685,28 @@ class Gateway:
                 )
             ):
                 continue
+            provider_cooldown = self.store.provider_cooldown(provider_id, current)
             for model in eligible_models(catalog, provider, body):
                 key = (provider_id, model["id"])
-                if self.model_block(provider, model, size, skip_wait=True):
+                tpm = model.get("tpm")
+                if tpm is not None and size > tpm:
                     continue
+                model_cooldown = self.store.model_cooldown(*key, current)
+                recent = [
+                    call for call in self.calls.get(key, ()) if call > self.clock() - 60
+                ]
                 rpm = model.get("rpm")
-                if (
-                    rpm is not None
-                    and sum(
-                        call > self.clock() - 60 for call in self.calls.get(key, ())
-                    )
-                    >= rpm
-                ):
+                if rpm == 0:
+                    continue
+                blocked_until = max(
+                    provider_cooldown["retry_at"] if provider_cooldown else 0,
+                    model_cooldown["retry_at"] if model_cooldown else 0,
+                    self.epoch_offset + recent[-rpm] + 60
+                    if rpm and len(recent) >= rpm
+                    else 0,
+                )
+                if blocked_until:
+                    retry_at.append(blocked_until)
                     continue
                 if not model["free"]:
                     if not paid_available:
@@ -677,7 +725,7 @@ class Gateway:
                 )
                 if best_rank is None or rank < best_rank:
                     best, best_rank = (provider, model), rank
-        return best, paid_block
+        return best, paid_block, min(retry_at, default=None)
 
     def model_block(self, provider, model, size, *, skip_wait=False):
         """Return (reason, hard) when per-model state rules the model out, else None.
@@ -824,8 +872,9 @@ class Gateway:
                 self.store.save_trace(trace)
                 return trace["response"], 500, trace_headers(trace)
         strong = body.get("model") == "route:strong"
+        retry_at = None
         if strong:
-            choice, paid_block = self.select_strong(
+            choice, paid_block, retry_at = self.select_strong(
                 catalog, body, privacy, max_cost, budget
             )
             pending = deque([choice] if choice else [])
@@ -1122,6 +1171,9 @@ class Gateway:
                     retry_seconds(response.headers.get("Retry-After")),
                 )
                 if response.status_code == 429:
+                    cooldown = quota_retry_seconds(
+                        response, payload, self.cooldown_time()
+                    )
                     self.cool(key, cooldown, "Retry-After cooldown", True)
                     rate_limited = True
                 if 500 <= response.status_code < 600:
@@ -1283,6 +1335,24 @@ class Gateway:
             response_payload = {
                 "error": {"message": message, "type": "no_provider_available"}
             }
+            if strong and choice is not None:
+                provider, model = choice
+                current = self.cooldown_time()
+                cooldown = self.store.model_cooldown(
+                    provider["id"], model["id"], current
+                )
+                provider_cooldown = self.store.provider_cooldown(
+                    provider["id"], current
+                )
+                retry_at = (
+                    max(
+                        cooldown["retry_at"] if cooldown else 0,
+                        provider_cooldown["retry_at"] if provider_cooldown else 0,
+                    )
+                    or retry_at
+                )
+            if retry_at is not None:
+                response_payload["error"]["retry_at"] = retry_at
             response_payload["error"]["rate_limited_only"] = (
                 rate_limited and not hard_failure
             )
