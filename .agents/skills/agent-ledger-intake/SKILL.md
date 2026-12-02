@@ -74,14 +74,19 @@ Add `--link "$LINK"` only when the task has a related HTTPS link.
    Resubmitting is safe and retries a missing `Done` row.
 3. The default cap is 5 issues per UTC day across all repos. Over the cap, the first skipped row gets one
    `Later` row; submit it again the next day.
-4. Ariel reviews the issue and adds `ready`. Only Ariel adds `ready`; never add it yourself.
-5. The S5 queue works only `ready` issues and posts its own claim and result rows.
+4. The S5 queue works open `ledger-intake` issues unless they are on `hold` or need
+   clarification (`needs-info`). It posts its own claim and result rows.
 
 ## Rules
 
 - Issues are public. Never put secrets, private links, email addresses, names of contacts or
   job-search details in a row.
 - Search the repo's open issues first and skip the row if the task already exists.
+- Before filing, check the repo's current default branch. Confirm the problem
+  still exists and every path named under `Target files:` or in the `Verify:`
+  command exists there. If a path is stale, correct it and recheck. If you
+  cannot verify the problem or the paths, report what is missing instead of
+  filing an actionable task.
 - Work outside the three repos, or anything needing Ariel's decision, goes in a `Needs Okay` or
   `Later` row without the `[issue]` prefix; it files nothing.
 
