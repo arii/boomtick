@@ -1,27 +1,23 @@
-"""Unit tests for scripts/agent_ledger.py key-identity behavior.
-
-The Link field doubles as the task key and the store folds
-latest-row-per-key, so two distinct tasks posted with the same URL merge
-in the read view. These tests pin the collision-safe write path:
-`new --link` mints a unique task-<id> key while preserving the URL in the
-note, and legacy `post --link` keeps URL-as-key but warns.
-"""
-
-import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
 
-LEDGER_PATH = Path(__file__).resolve().parents[2] / "scripts" / "agent_ledger.py"
-spec = importlib.util.spec_from_file_location("agent_ledger", LEDGER_PATH)
-assert spec is not None and spec.loader is not None
-agent_ledger = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(agent_ledger)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import agent_ledger  # noqa: E402
 
 FORM_URL = "https://docs.google.com/forms/d/e/TEST/formResponse"
-URL = "https://github.com/arii/boomtick/pull/1314"
+URL = "https://github.com/org/repo/pull/1"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "agent_ledger.py"
+LEDGER_ENV = (
+    "AGENT_LEDGER_FORM_URL",
+    "AGENT_LEDGER_SHEET_ID",
+    "AGENT_LEDGER_FILE_ID",
+    "AGENT_LEDGER_TOKEN",
+)
 
 
 def run_cli(argv):
@@ -34,7 +30,26 @@ def run_cli(argv):
             rc = agent_ledger.main()
     finally:
         sys.argv = old_argv
-    return rc, json.loads(buf.getvalue())
+    out = buf.getvalue().strip()
+    return rc, (json.loads(out) if out else {})
+
+
+def run_cli_process(argv, env=None):
+    """Run the CLI in a clean process so environment tests are isolated."""
+    proc_env = os.environ.copy()
+    for key in LEDGER_ENV:
+        proc_env.pop(key, None)
+    if env:
+        proc_env.update(env)
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT)] + argv,
+        capture_output=True,
+        text=True,
+        env=proc_env,
+        check=False,
+    )
+    out = proc.stdout.strip()
+    return proc.returncode, (json.loads(out) if out else {})
 
 
 def dry(argv):
@@ -69,6 +84,7 @@ def test_post_with_url_link_keeps_legacy_key_but_warns():
     # legacy identity preserved: the URL is still the key
     assert res["fields"]["entry.1391612799"] == URL
     assert "merges under latest-per-key folding" in res["warning"]
+    assert "new --link" in res["warning"]
 
 
 def test_post_without_link_does_not_warn():
@@ -96,9 +112,12 @@ def test_update_and_claim_post_under_the_given_key():
     res = dry(["claim", "--source", "t", "--key", "task-abc123def456"])
     assert res["fields"]["entry.1391612799"] == "task-abc123def456"
     assert res["fields"]["entry.910915240"] == "Act"
+    assert res["fields"]["entry.526880121"] == "claimed by t"
+    assert res["key"] == "task-abc123def456"
 
 
 def test_viewform_share_link_converted_to_formresponse(monkeypatch):
+    monkeypatch.delenv("AGENT_LEDGER_SHEET_ID", raising=False)
     captured = {}
 
     def fake_post_row(form_url, source, note, status, link, dry_run):
@@ -119,3 +138,142 @@ def test_viewform_share_link_converted_to_formresponse(monkeypatch):
     )
     assert rc == 0
     assert captured["form_url"].endswith("/formResponse")
+
+
+def test_form_field_ids_and_statuses_unchanged():
+    # the direct Sheet path must not disturb the existing Form contract
+    assert agent_ledger.F_SOURCE == "entry.421540333"
+    assert agent_ledger.STATUSES == ["Act", "Later", "Needs Okay", "Done"]
+
+
+def test_sheet_append_request_targets_sheets_api():
+    req = agent_ledger.sheet_append_request(
+        "SHEET123", ["ts", "t", "Act", "n", "task-abc"], "tok"
+    )
+    assert req.get_method() == "POST"
+    assert req.full_url.startswith(
+        "https://sheets.googleapis.com/v4/spreadsheets/SHEET123/values/A1:append"
+    )
+    assert "valueInputOption=RAW" in req.full_url
+    assert "insertDataOption=INSERT_ROWS" in req.full_url
+    assert req.get_header("Authorization") == "Bearer tok"
+    assert json.loads(req.data.decode()) == {
+        "values": [["ts", "t", "Act", "n", "task-abc"]]
+    }
+
+
+def test_align_row_places_values_under_live_headers():
+    headers = ["Timestamp", "Agent / Source", "Status", "Item / Note", "Link"]
+    values = {
+        "timestamp": "2026-01-01T00:00:00+00:00",
+        "source": "t",
+        "status": "Act",
+        "note": "n",
+        "link": "task-abc",
+    }
+    assert agent_ledger.align_row(headers, values) == [
+        "2026-01-01T00:00:00+00:00",
+        "t",
+        "Act",
+        "n",
+        "task-abc",
+    ]
+
+
+def test_align_row_errors_if_required_header_missing():
+    headers = ["Timestamp", "Agent / Source", "Status", "Item / Note", "Filed"]
+    values = {
+        "timestamp": "ts",
+        "source": "t",
+        "status": "Act",
+        "note": "n",
+        "link": "task-abc",
+    }
+    try:
+        agent_ledger.align_row(headers, values)
+        assert False, "expected ValueError"
+    except ValueError as e:
+        assert "missing required Sheet columns" in str(e)
+        assert "link" in str(e)
+
+
+def test_sheet_id_env_enables_direct_append():
+    rc, res = run_cli_process(
+        ["--dry-run", "new", "--source", "t", "--note", "direct"],
+        {"AGENT_LEDGER_SHEET_ID": "SHEET123"},
+    )
+    assert rc == 0
+    assert res["sheet_id"] == "SHEET123"
+    assert res["url"].startswith(
+        "https://sheets.googleapis.com/v4/spreadsheets/SHEET123/values/"
+    )
+    assert res["values"]["source"] == "t"
+    assert res["values"]["status"] == "Act"
+    assert res["values"]["note"] == "direct"
+    assert res["key"].startswith("task-")
+    assert res["values"]["link"] == res["key"]
+
+
+def test_sheet_id_flag_overrides_form_url():
+    rc, res = run_cli(
+        [
+            "--form-url",
+            FORM_URL,
+            "--sheet-id",
+            "FLAG123",
+            "--dry-run",
+            "post",
+            "--source",
+            "t",
+            "--note",
+            "n",
+        ]
+    )
+    assert rc == 0
+    assert res["sheet_id"] == "FLAG123"
+    assert "FLAG123" in res["url"]
+    assert "form_url" not in res
+
+
+def test_direct_append_without_token_errors():
+    rc, res = run_cli_process(
+        ["--sheet-id", "SHEET123", "post", "--source", "t", "--note", "n"]
+    )
+    assert rc == 1
+    assert "AGENT_LEDGER_TOKEN required" in res["error"]
+
+
+def test_read_prints_store_snapshot(tmp_path):
+    store = tmp_path / "ledger.jsonl"
+    store.write_text(
+        json.dumps(
+            {
+                "type": "snapshot",
+                "seq": 1,
+                "captured_at": "2026-01-01T00:00:00Z",
+                "rows": [
+                    {
+                        "key": "task-abc",
+                        "status": "Act",
+                        "source": "t",
+                        "updated": "2026-01-01",
+                        "note": "n",
+                    }
+                ],
+            }
+        )
+        + "\n"
+    )
+    # read stays snapshot-only: credentials must not turn it into a live read
+    rc, res = run_cli_process(
+        ["read", "--store-file", str(store)],
+        {"AGENT_LEDGER_SHEET_ID": "SHEET123", "AGENT_LEDGER_TOKEN": "tok"},
+    )
+    assert rc == 0
+    assert res["items"][0]["key"] == "task-abc"
+
+
+def test_no_form_url_and_no_sheet_id_errors():
+    rc, res = run_cli_process(["post", "--source", "t", "--note", "n"])
+    assert rc == 1
+    assert "form URL or sheet ID required" in res["error"]

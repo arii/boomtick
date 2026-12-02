@@ -1,65 +1,95 @@
 #!/usr/bin/env python3
-"""agent_ledger.py - shared-store CLI for the agent ledger.
+"""Agent Ledger CLI: post rows to the Agent Ledger Google Form.
 
-One shared task store (intake form -> response Sheet -> hourly versioned
-ledger snapshots in Drive) that any assistant can use from the command line:
+The Agent Ledger is a Google Form whose responses land in a Sheet. A Sheet-bound
+Apps Script (apps-script/agent-ledger-hook/) turns some rows into GitHub issues.
+This CLI only writes rows; it never runs what a row says.
 
-  post     agent_ledger.py post --source NAME --note "task" --status Act [--link URL]
-  new      agent_ledger.py new --source NAME --note "task" --status Act [--link URL]
-           (mints a stable task-<id> key into the Link field; with --link the
-           URL is appended to the note, so the task keeps a unique key)
+Usage:
+    export AGENT_LEDGER_FORM_URL="https://docs.google.com/forms/d/e/.../viewform"
+    python3 scripts/agent_ledger.py new --source Kiro --note "Issue #1: thing is broken"
+    python3 scripts/agent_ledger.py post --source Kiro --note "PR #2 open" --link https://github.com/o/r/pull/2
+    python3 scripts/agent_ledger.py update --source Kiro --key task-ab12cd34ef56 --status Done --note "finished"
+    python3 scripts/agent_ledger.py claim --source Kiro --key task-ab12cd34ef56
+    python3 scripts/agent_ledger.py read [--store-file PATH]
 
-Key identity: the Link field doubles as the task key and the store folds
-latest-row-per-key. Two DISTINCT tasks posted with the same --link URL share
-one key and merge in the read view - the latest note wins and the earlier
-task becomes invisible to read/history. Use new [--link URL] for any task
-that merely references a URL; reserve post --link for the one task that IS
-about that URL.
-  update   agent_ledger.py update --key KEY --source NAME --status STATUS [--note "..."]
-           (appends a new intake row under the same key: this is how status
-           changes and owner changes are recorded; latest row per key wins)
-  claim    agent_ledger.py claim --key KEY --source NAME
-           (= update with status Act; the reader folds owner = source of the
-           latest row under that key, one owner at a time)
-  read     agent_ledger.py read [--store-file PATH]
-           (current state folded by key from the newest ledger snapshot)
-  history  agent_ledger.py history --key KEY [--store-file PATH]
-           (every recorded state of one task, oldest first)
+`new` mints a unique task-<id> key and puts it in the Link field, so two tasks
+about the same URL stay distinct under the hook's latest-per-key folding. `post`
+keeps the legacy behavior (the --link URL doubles as the key) and warns.
+`update`/`claim` post under an existing key (from `new` or `read`).
 
-Write path: the public intake form, no auth (any runtime can post).
-Read path: the private ledger file in Drive. Live read needs the assistant's
-OWN Google credential (per-assistant Drive access, no shared tokens):
-  export AGENT_LEDGER_TOKEN=$(gcloud auth application-default print-access-token)
-  export AGENT_LEDGER_FILE_ID=<drive file id of agent-ledger.jsonl>
-For offline/testing, --store-file reads a local copy of the ledger instead.
-Fails closed: without a token or store file, read/history exit 1.
+Writes go through the Form by default. With a Google Drive connection, set
+AGENT_LEDGER_SHEET_ID (or pass --sheet-id) and AGENT_LEDGER_TOKEN to append the
+row directly to the response Sheet through the Sheets API instead; the hook
+processes direct Sheet writes the same way.
 
-Config: AGENT_LEDGER_FORM_URL (or --form-url) is required for post/new/
-update/claim. No default is baked in.
+`read` prints the last captured snapshot from the ledger-hook's export: the
+Drive file named by AGENT_LEDGER_FILE_ID (fetched with AGENT_LEDGER_TOKEN), or
+a local JSONL copy passed with --store-file. Keys are exact; the snapshot lags
+live state by the export cadence.
 """
 
-import argparse, json, sys, time, uuid, urllib.parse, urllib.request
+import argparse
+import datetime
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+import uuid
 
-ENTRY_SOURCE = "entry.421540333"  # Agent / Source
-ENTRY_NOTE = "entry.526880121"  # Item / Note
-ENTRY_STATUS = "entry.910915240"  # Status (Act / Later / Needs Okay / Done)
-ENTRY_LINK = "entry.1391612799"  # Link (doubles as the stable task key)
+FORM_URL = os.environ.get("AGENT_LEDGER_FORM_URL", "")
+SHEET_ID = os.environ.get("AGENT_LEDGER_SHEET_ID", "")
+FILE_ID = os.environ.get("AGENT_LEDGER_FILE_ID", "")
+TOKEN = os.environ.get("AGENT_LEDGER_TOKEN", "")
+
+# Form field entry ids (from the live form's formResponse target).
+F_SOURCE = "entry.421540333"
+F_STATUS = "entry.910915240"
+F_ITEM = "entry.526880121"
+F_LINK = "entry.1391612799"
 
 STATUSES = ["Act", "Later", "Needs Okay", "Done"]
 
+SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
+SHEET_RANGE = os.environ.get("AGENT_LEDGER_SHEET_RANGE", "A1")
+HEADER_RANGE = "A1:Z1"
 
-def post_row(form_url, source, note, status, link, dry_run):
-    data = {
-        ENTRY_SOURCE: source,
-        ENTRY_NOTE: note,
-        ENTRY_STATUS: status,
-        ENTRY_LINK: link or "",
+HEADER_KEYS = {
+    "timestamp": "timestamp",
+    "agent / source": "source",
+    "agent/source": "source",
+    "source": "source",
+    "status": "status",
+    "item / note": "note",
+    "item/note": "note",
+    "note": "note",
+    "link": "link",
+}
+
+
+def post_row(form_url, source, note, status, link, dry_run=False):
+    """Submit one Form response. Returns a small dict describing the write."""
+    # Preserve existing form behavior: missing link posts as an empty string,
+    # never the literal "None".
+    fields = {
+        F_SOURCE: source,
+        F_STATUS: status,
+        F_ITEM: note,
+        F_LINK: link or "",
     }
     if dry_run:
-        return {"dry_run": True, "fields": data}
-    body = urllib.parse.urlencode(data).encode()
-    req = urllib.request.Request(form_url, data=body)
+        return {"dry_run": True, "fields": fields}
+    data = urllib.parse.urlencode(fields).encode()
+    req = urllib.request.Request(
+        form_url,
+        data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
     with urllib.request.urlopen(req, timeout=30) as resp:
+        # Preserve existing behavior: do not consume the response body.
+        # The legacy path returned solely based on HTTP status, and reading the
+        # body could introduce a new failure mode (e.g., truncated/stalled body).
         return {
             "submitted": resp.status == 200,
             "http_status": resp.status,
@@ -70,16 +100,133 @@ def post_row(form_url, source, note, status, link, dry_run):
         }
 
 
+def sheet_append_url(sheet_id, range_=SHEET_RANGE):
+    """Sheets API values.append URL for the response Sheet."""
+    return (
+        "%s/%s/values/%s:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS"
+        % (
+            SHEETS_API,
+            urllib.parse.quote(sheet_id, safe=""),
+            urllib.parse.quote(range_, safe=""),
+        )
+    )
+
+
+def sheet_values_url(sheet_id, range_):
+    """Sheets API values.get URL for the response Sheet."""
+    return "%s/%s/values/%s?majorDimension=ROWS" % (
+        SHEETS_API,
+        urllib.parse.quote(sheet_id, safe=""),
+        urllib.parse.quote(range_, safe=""),
+    )
+
+
+def align_row(headers, values):
+    """Place values under their header names, in the Sheet's column order.
+
+    We require the response Sheet header to include the canonical columns the
+    hook expects. If any are missing, fail rather than guessing a column order.
+    """
+    header_map = {}
+    for i, header in enumerate(headers):
+        key = HEADER_KEYS.get(str(header).strip().lower())
+        if key and key not in header_map:
+            header_map[key] = i
+
+    required = ("timestamp", "source", "status", "note", "link")
+    missing = [k for k in required if k not in header_map]
+    if missing:
+        raise ValueError("missing required Sheet columns: %s" % ", ".join(missing))
+
+    row = [""] * len(headers)
+    for key in required:
+        row[header_map[key]] = values.get(key, "")
+    return row
+
+
+def sheet_append_request(sheet_id, row, token, range_=SHEET_RANGE):
+    """Build the authenticated Sheets API append request for one row."""
+    body = json.dumps({"values": [row]}).encode()
+    return urllib.request.Request(
+        sheet_append_url(sheet_id, range_),
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + token,
+        },
+        method="POST",
+    )
+
+
+def fetch_sheet_values(sheet_id, token, range_):
+    """Read a range from the response Sheet with the Drive/Sheets token."""
+    req = urllib.request.Request(
+        sheet_values_url(sheet_id, range_),
+        headers={"Authorization": "Bearer " + token},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        payload = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+    return payload.get("values") or []
+
+
+def append_sheet_row(sheet_id, source, note, status, link, dry_run=False, token=None):
+    """Append one row directly to the Agent Ledger response Sheet.
+
+    Used when a Google Drive connection is available (AGENT_LEDGER_SHEET_ID or
+    --sheet-id plus AGENT_LEDGER_TOKEN). The Sheet-bound hook processes direct
+    writes the same as Form submissions, so no extra gate checks are needed.
+    """
+    token = token or TOKEN
+    values = {
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(
+            timespec="seconds"
+        ),
+        "source": source,
+        "status": status,
+        "note": note,
+        "link": link,
+    }
+    if dry_run:
+        return {
+            "dry_run": True,
+            "sheet_id": sheet_id,
+            "url": sheet_append_url(sheet_id),
+            "values": values,
+        }
+    if not token:
+        return {
+            "error": "AGENT_LEDGER_TOKEN required for direct Sheet append: set it "
+            "to a Drive/Sheets access token, or unset AGENT_LEDGER_SHEET_ID to "
+            "post through the Form"
+        }
+    header_values = fetch_sheet_values(sheet_id, token, HEADER_RANGE)
+    if not header_values or not any(str(h).strip() for h in header_values[0]):
+        return {"error": "could not read a non-empty Agent Ledger Sheet header"}
+    try:
+        row = align_row(header_values[0], values)
+    except ValueError as e:
+        return {"error": str(e)}
+    req = sheet_append_request(sheet_id, row, token)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        payload = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+    return {
+        "appended": True,
+        "sheet_id": sheet_id,
+        "row": row,
+        "updated_range": (payload.get("updates") or {}).get("updatedRange"),
+        "http_status": resp.status,
+    }
+
+
 def load_snapshots(args):
     if args.store_file:
         with open(args.store_file) as f:
-            lines = [l for l in f if l.strip()]
+            text = f.read()
     else:
-        import os
-
-        token = os.environ.get("AGENT_LEDGER_TOKEN")
-        file_id = os.environ.get("AGENT_LEDGER_FILE_ID")
-        if not token or not file_id:
+        # Default: the ledger-hook's snapshot export in Drive.
+        file_id = os.environ.get("AGENT_LEDGER_FILE_ID", "")
+        token = os.environ.get("AGENT_LEDGER_TOKEN", "")
+        if not file_id or not token:
             print(
                 json.dumps(
                     {
@@ -95,7 +242,8 @@ def load_snapshots(args):
             headers={"Authorization": "Bearer " + token},
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
-            lines = [l for l in resp.read().decode().splitlines() if l.strip()]
+            text = resp.read().decode("utf-8")
+    lines = [l for l in text.splitlines() if l.strip()]
     return [json.loads(l) for l in lines if json.loads(l).get("type") == "snapshot"]
 
 
@@ -120,8 +268,6 @@ def cmd_read(args):
     # stale state read as fresh
     stale = None
     try:
-        import datetime
-
         cap = datetime.datetime.fromisoformat(
             latest["captured_at"].replace("Z", "+00:00")
         )
@@ -167,7 +313,15 @@ def main():
     ap.add_argument(
         "--form-url", default=__import__("os").environ.get("AGENT_LEDGER_FORM_URL")
     )
+    ap.add_argument(
+        "--sheet-id", default=__import__("os").environ.get("AGENT_LEDGER_SHEET_ID")
+    )
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument(
+        "--token",
+        default=__import__("os").environ.get("AGENT_LEDGER_TOKEN"),
+        help="Drive/Sheets OAuth access token (used for --sheet-id append and read)",
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def add_write(p, need_note=True, need_key=False):
@@ -204,11 +358,72 @@ def main():
         (cmd_read if args.cmd == "read" else cmd_history)(args)
         return 0
 
+    # Direct Sheet append takes precedence when a sheet ID is available.
+    if args.sheet_id:
+        if args.cmd == "new":
+            key = "task-" + uuid.uuid4().hex[:12]
+            note = args.note
+            if args.link:
+                note = note + " Link: " + args.link
+            res = append_sheet_row(
+                args.sheet_id,
+                args.source,
+                note,
+                args.status or "Act",
+                key,
+                args.dry_run,
+                args.token,
+            )
+            res["key"] = key
+            if args.link:
+                res["link"] = args.link
+        elif args.cmd == "claim":
+            res = append_sheet_row(
+                args.sheet_id,
+                args.source,
+                "claimed by " + args.source,
+                "Act",
+                args.key,
+                args.dry_run,
+                args.token,
+            )
+            res["key"] = args.key
+        elif args.cmd == "update":
+            res = append_sheet_row(
+                args.sheet_id,
+                args.source,
+                args.note,
+                args.status or "Act",
+                args.key,
+                args.dry_run,
+                args.token,
+            )
+            res["key"] = args.key
+        else:
+            res = append_sheet_row(
+                args.sheet_id,
+                args.source,
+                args.note,
+                args.status or "Act",
+                args.link,
+                args.dry_run,
+                args.token,
+            )
+            if args.link and "://" in args.link:
+                res["warning"] = (
+                    "the URL doubles as the task key: a second distinct task "
+                    "posted with the same URL merges under latest-per-key "
+                    "folding. Use 'new --link URL' to mint a unique task-<id> "
+                    "key instead."
+                )
+        print(json.dumps(res))
+        return 1 if "error" in res else 0
+
     if not args.form_url:
         print(
             json.dumps(
                 {
-                    "error": "form URL required: set AGENT_LEDGER_FORM_URL or pass --form-url"
+                    "error": "form URL or sheet ID required: set AGENT_LEDGER_FORM_URL/AGENT_LEDGER_SHEET_ID or pass --form-url/--sheet-id"
                 }
             )
         )
