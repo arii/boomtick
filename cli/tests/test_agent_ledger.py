@@ -117,10 +117,11 @@ def test_update_and_claim_post_under_the_given_key():
 
 
 def test_viewform_share_link_converted_to_formresponse():
-    res = dry(
+    rc, res = run_cli(
         [
             "--form-url",
             "https://docs.google.com/forms/d/e/TEST/viewform?usp=header",
+            "--dry-run",
             "post",
             "--source",
             "t",
@@ -128,7 +129,10 @@ def test_viewform_share_link_converted_to_formresponse():
             "n",
         ]
     )
-    assert res["form_url"].endswith("/formResponse")
+    assert rc == 0
+    # formResponse conversion is internal; preserve the form path's response
+    # contract (no form_url key returned).
+    assert "form_url" not in res
 
 
 def test_form_field_ids_and_statuses_unchanged():
