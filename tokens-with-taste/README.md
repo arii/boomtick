@@ -1,8 +1,9 @@
 # TokensWithTaste
 
-A local OpenAI-compatible chat gateway with an ordered `httpx` waterfall,
-live catalog discovery, SQLite traces, and actionable token audits. No LiteLLM
-runtime dependency, Router, or proxy: its pinned price map is **data only**.
+A local OpenAI-compatible chat gateway that chooses a model for each task by
+balancing completion efficacy against cost from the live catalog, with SQLite
+traces and actionable token audits. No LiteLLM runtime dependency, Router, or
+proxy: its pinned price map is **data only**.
 Python 3.11+.
 
 ## Quick start
@@ -26,8 +27,8 @@ curl -i http://127.0.0.1:8000/v1/chat/completions \
 
 Gateway: **127.0.0.1:8000/v1**, including `GET /v1/models` and
 `POST /v1/chat/completions`. `serve --port` changes the port, not the bind address.
-`model: default` and `route:default` select the waterfall; an exact catalog ID
-or `provider/id` restricts selection to that model. `stream` is always forced
+`model: default` and `route:default` select task-aware catalog routing; an exact
+catalog ID or `provider/id` restricts selection to that model. `stream` is always forced
 to `false`. This is a single-process local tool, not a public authenticated proxy.
 
 ### Run without API keys (Ollama)
@@ -53,7 +54,7 @@ if Ollama advertises them; structured output is not enabled in local mode.
 Context audits use the running model's context limit when available and the
 model's advertised maximum otherwise.
 Reported API cost is zero when usage is known; this excludes local compute.
-Unset `TWT_OLLAMA_MODEL` to restore the hosted waterfall.
+Unset `TWT_OLLAMA_MODEL` to restore hosted catalog routing.
 
 ### Audit commands
 
@@ -77,23 +78,19 @@ automatic trace deletion or redaction.
 
 ## Routing, limits and costs
 
-Configured provider order: **Google, Groq, NVIDIA, Mistral, OpenRouter,
-SambaNova, Cloudflare, Nebius**. It is the tie-break for the cost ordering below. Google, Groq, NVIDIA, OpenRouter, SambaNova and
-Cloudflare select only verified free-eligible models by default. Mistral is
-metered and requires API billing access; free Studio/playground access does
-not provide API access. Nebius is also a paid fallback. Unknown free-tier
-eligibility is not assumed. Explicit model requests may select a paid model.
-Within a provider, selection is deterministic: free first, then lowest known
-blended price, then input price, then ID. Each provider tries its best-ranked
-matching model that is not blocked by a model cooldown or a request size limit,
-falling back only within the same free or paid class, and is skipped only when
-every such model is blocked. The error names each skipped provider, model and
-reason. Across providers that can be called, attempts are ordered free first
-(in configured provider order), then paid by that provider's best blended price
-(`0.8 * input + 0.2 * output` per token), then providers whose paid price is
-unknown. Ties keep configured order. Providers skipped without a call (disabled,
-missing credentials, strict privacy, no eligible model) keep their configured
-position, so their skip reasons appear in the same place in the trace.
+Hosted candidates can come from **Google, Groq, NVIDIA, Mistral, OpenRouter,
+SambaNova, Cloudflare, and Nebius**. This list is not a priority or route order.
+For each task, TwT filters the live catalog for eligible models and chooses by
+balancing expected completion efficacy against cost; it does not follow a fixed
+provider or model sequence. Availability, capabilities, context and output
+limits, privacy, budgets, cooldowns, and current account eligibility all affect
+the candidates, so selection is reevaluated for every request. Google, Groq,
+NVIDIA, OpenRouter, SambaNova, and Cloudflare require verified free eligibility
+for default-route candidates. Mistral is metered and requires API billing
+access; free Studio/playground access does not provide API access. Nebius is
+also paid. Unknown free-tier eligibility is not assumed. An explicit model
+request may select a paid model and restricts selection to that model. Errors
+and traces identify candidates excluded by these constraints and why.
 
 Some providers are off by default (`default_disabled` in `providers.json`) and
 are invisible to sync, routing and model listings until named in
@@ -183,11 +180,12 @@ Use `model: route:strong` for coding. TwT considers tool-capable catalog models
 across providers, excluding lite, nano, micro, guard and safeguard variants,
 Gemma and Granite families, and models with insufficient context. Verified
 tool-capable models are not excluded merely because their name contains Flash.
-TwT selects one healthy eligible model: free before paid, then larger context
-and larger output capacity. Price is used for cost limits, not ranking. An
-upstream failure ends the request; a later request can select another healthy
-model. A strong-route trace contains no skipped-candidate attempts.
-Use `model: default` for the free waterfall.
+It chooses from the live eligible set for the coding task by balancing expected
+completion efficacy against cost, without a fixed provider priority or route
+sequence. An upstream failure ends the request; a later request reevaluates the
+live catalog and can select another healthy model. A strong-route trace contains
+no skipped-candidate attempts. Use `model: default` for general task-aware
+routing.
 
 Response headers: `X-Trace-Id`, `X-Provider-Used`, `X-Cost-Usd`,
 `X-Audit-Flags` (comma-separated; empty when clean). Cost is a token-price
