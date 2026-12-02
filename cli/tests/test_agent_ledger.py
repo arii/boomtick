@@ -236,7 +236,7 @@ def test_direct_append_without_token_errors():
     assert "AGENT_LEDGER_TOKEN required" in res["error"]
 
 
-def test_read_falls_back_to_store_without_token(tmp_path):
+def test_read_prints_store_snapshot(tmp_path):
     store = tmp_path / "ledger.jsonl"
     store.write_text(
         json.dumps(
@@ -257,7 +257,11 @@ def test_read_falls_back_to_store_without_token(tmp_path):
         )
         + "\n"
     )
-    rc, res = run_cli_process(["read", "--store-file", str(store)])
+    # read stays snapshot-only: credentials must not turn it into a live read
+    rc, res = run_cli_process(
+        ["read", "--store-file", str(store)],
+        {"AGENT_LEDGER_SHEET_ID": "SHEET123", "AGENT_LEDGER_TOKEN": "tok"},
+    )
     assert rc == 0
     assert res["items"][0]["key"] == "task-abc"
 

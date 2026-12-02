@@ -23,11 +23,10 @@ AGENT_LEDGER_SHEET_ID (or pass --sheet-id) and AGENT_LEDGER_TOKEN to append the
 row directly to the response Sheet through the Sheets API instead; the hook
 processes direct Sheet writes the same way.
 
-`read` prints the live Sheet when AGENT_LEDGER_TOKEN and AGENT_LEDGER_SHEET_ID
-(or AGENT_LEDGER_FILE_ID) are set. Otherwise it prints the last captured
-snapshot from the ledger store (AGENT_LEDGER_STORE, default
-/tmp/agent-ledger.jsonl; the ledger-hook exports there). Keys are exact; the
-store lags live state by the export cadence.
+`read` prints the last captured snapshot from the ledger-hook's export: the
+Drive file named by AGENT_LEDGER_FILE_ID (fetched with AGENT_LEDGER_TOKEN), or
+a local JSONL copy passed with --store-file. Keys are exact; the snapshot lags
+live state by the export cadence.
 """
 
 import argparse
@@ -43,7 +42,6 @@ FORM_URL = os.environ.get("AGENT_LEDGER_FORM_URL", "")
 SHEET_ID = os.environ.get("AGENT_LEDGER_SHEET_ID", "")
 FILE_ID = os.environ.get("AGENT_LEDGER_FILE_ID", "")
 TOKEN = os.environ.get("AGENT_LEDGER_TOKEN", "")
-STORE = os.environ.get("AGENT_LEDGER_STORE", "/tmp/agent-ledger.jsonl")
 
 # Form field entry ids (from the live form's formResponse target).
 F_SOURCE = "entry.421540333"
@@ -56,7 +54,6 @@ STATUSES = ["Act", "Later", "Needs Okay", "Done"]
 SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
 SHEET_RANGE = os.environ.get("AGENT_LEDGER_SHEET_RANGE", "A1")
 HEADER_RANGE = "A1:Z1"
-READ_RANGE = "A1:Z"
 
 # Response Sheet columns in Form order. Direct appends align to the live header
 # row by name; this order is the fallback when the header row is unreadable.
@@ -202,44 +199,38 @@ def append_sheet_row(sheet_id, source, note, status, link, dry_run=False, token=
 
 
 def load_snapshots(args):
-    path = args.store_file or STORE
-    if not os.path.exists(path):
-        print(json.dumps({"error": "no store at %s" % path}))
-        sys.exit(1)
-    with open(path) as f:
-        lines = [l for l in f.read().splitlines() if l.strip()]
+    if args.store_file:
+        if not os.path.exists(args.store_file):
+            print(json.dumps({"error": "no store at %s" % args.store_file}))
+            sys.exit(1)
+        with open(args.store_file) as f:
+            text = f.read()
+    else:
+        # Default: the ledger-hook's snapshot export in Drive.
+        file_id = args.file_id or FILE_ID
+        token = args.token or TOKEN
+        if not file_id or not token:
+            print(
+                json.dumps(
+                    {
+                        "error": "no snapshot export: pass --store-file or set "
+                        "AGENT_LEDGER_FILE_ID and AGENT_LEDGER_TOKEN"
+                    }
+                )
+            )
+            sys.exit(1)
+        req = urllib.request.Request(
+            "https://www.googleapis.com/drive/v3/files/%s?alt=media"
+            % urllib.parse.quote(file_id, safe=""),
+            headers={"Authorization": "Bearer " + token},
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            text = resp.read().decode("utf-8", "replace")
+    lines = [l for l in text.splitlines() if l.strip()]
     return [json.loads(l) for l in lines if json.loads(l).get("type") == "snapshot"]
 
 
 def cmd_read(args):
-    token = args.token or TOKEN
-    sheet_id = args.sheet_id or SHEET_ID or FILE_ID
-    if token and sheet_id:
-        rows = fetch_sheet_values(sheet_id, token, READ_RANGE)
-        headers = rows[0] if rows else []
-        items = []
-        for raw in rows[1:]:
-            cells = list(raw) + [""] * (len(headers) - len(raw))
-            rec = {}
-            for header, cell in zip(headers, cells):
-                key = HEADER_KEYS.get(header.strip().lower())
-                if key:
-                    rec[key] = cell
-            items.append(
-                {
-                    "key": rec.get("link", ""),
-                    "status": rec.get("status"),
-                    "owner": rec.get("source"),
-                    "updated": rec.get("timestamp"),
-                    "note": rec.get("note", ""),
-                }
-            )
-        print(
-            json.dumps(
-                {"source": "live", "sheet_id": sheet_id, "items": items}, indent=2
-            )
-        )
-        return
     snaps = load_snapshots(args)
     if not snaps:
         print(json.dumps({"error": "no snapshots in store"}))
