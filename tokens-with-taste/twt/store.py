@@ -45,6 +45,7 @@ class Store:
             DELETE FROM models WHERE id LIKE '%:batch';
         """)
         self.db.commit()
+        self._backfill_daily_spend()
         os.chmod(self.path, 0o600)
 
     def replace_models(self, provider, models):
@@ -150,6 +151,41 @@ class Store:
             self.db.execute(
                 "DELETE FROM trace_reservations WHERE id=?", (trace["trace_id"],)
             )
+            self._add_daily_spend(trace["timestamp"], trace["attempts"])
+
+    def _backfill_daily_spend(self):
+        exists = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_spend'"
+        if self.db.execute(exists).fetchone():
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute(exists).fetchone():
+                return
+            self.db.execute("""
+                CREATE TABLE daily_spend (
+                    day TEXT NOT NULL, provider TEXT NOT NULL, cost REAL NOT NULL,
+                    PRIMARY KEY(day, provider))
+            """)
+            for timestamp, data in self.db.execute(
+                "SELECT timestamp, data FROM traces"
+            ):
+                self._add_daily_spend(timestamp, json.loads(data)["attempts"])
+
+    def _add_daily_spend(self, timestamp, attempts):
+        day = timestamp[:10]
+        for attempt in attempts:
+            if not attempt["called"]:
+                continue
+            cost = attempt["cost_usd"]
+            if cost is None and attempt.get("cost_basis") == "upper_bound":
+                cost = attempt.get("cost_upper_bound_usd")
+            if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+                cost = math.inf
+            self.db.execute(
+                """INSERT INTO daily_spend VALUES (?, ?, ?)
+                ON CONFLICT(day, provider) DO UPDATE SET cost = cost + excluded.cost""",
+                (day, json.dumps(attempt.get("provider")), cost),
+            )
 
     def traces(self, since=None):
         rows = self.db.execute(
@@ -167,22 +203,16 @@ class Store:
     def spend_today(self, free_providers=()):
         """Count each dispatched attempt; unbounded spend exhausts any budget."""
         day = datetime.now(UTC).date().isoformat()
-        total = 0.0
-        for trace in self.traces(day):
-            for attempt in trace["attempts"]:
-                if not attempt["called"] or attempt.get("provider") in free_providers:
-                    continue
-                cost = attempt["cost_usd"]
-                if cost is None and attempt.get("cost_basis") == "upper_bound":
-                    cost = attempt.get("cost_upper_bound_usd")
-                if (
-                    type(cost) not in (int, float)
-                    or not math.isfinite(cost)
-                    or cost < 0
-                ):
-                    cost = math.inf
-                total += cost
-        return total
+        return sum(
+            (
+                cost
+                for provider, cost in self.db.execute(
+                    "SELECT provider, cost FROM daily_spend WHERE day=?", (day,)
+                )
+                if json.loads(provider) not in free_providers
+            ),
+            0.0,
+        )
 
     def repeated_tools(self, session, signatures):
         if not session:
