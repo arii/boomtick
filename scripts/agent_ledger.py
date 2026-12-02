@@ -55,8 +55,8 @@ SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
 SHEET_RANGE = os.environ.get("AGENT_LEDGER_SHEET_RANGE", "A1")
 HEADER_RANGE = "A1:Z1"
 
-# Response Sheet columns in Form order. Direct appends align to the live header
-# row by name; this order is the fallback when the header row is unreadable.
+# Response Sheet columns in Form order. Direct appends use this fixed order;
+# no live header read is needed.
 SHEET_COLUMNS = ["Timestamp", "Agent / Source", "Status", "Item / Note", "Link"]
 
 HEADER_KEYS = {
@@ -85,7 +85,13 @@ def post_row(form_url, source, note, status, link, dry_run=False):
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         body = resp.read().decode("utf-8", "replace")
-    return {"submitted": True, "form_url": form_url, "http_status": resp.status}
+    return {
+        "submitted": resp.status == 200,
+        "source": source,
+        "note": note,
+        "status": status,
+        "link": link,
+    }
 
 
 def sheet_append_url(sheet_id, range_=SHEET_RANGE):
@@ -184,8 +190,7 @@ def append_sheet_row(sheet_id, source, note, status, link, dry_run=False, token=
             "to a Drive/Sheets access token, or unset AGENT_LEDGER_SHEET_ID to "
             "post through the Form"
         }
-    headers = fetch_sheet_values(sheet_id, token, HEADER_RANGE)
-    row = align_row(headers[0] if headers else SHEET_COLUMNS, values)
+    row = align_row(SHEET_COLUMNS, values)
     req = sheet_append_request(sheet_id, row, token)
     with urllib.request.urlopen(req, timeout=30) as resp:
         payload = json.loads(resp.read().decode("utf-8", "replace") or "{}")
