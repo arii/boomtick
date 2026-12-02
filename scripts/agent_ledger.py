@@ -230,7 +230,9 @@ def load_snapshots(args):
             print(
                 json.dumps(
                     {
-                        "error": "missing Drive snapshot settings: set AGENT_LEDGER_FILE_ID and AGENT_LEDGER_TOKEN, or pass --store-file",
+                        "error": "live read needs AGENT_LEDGER_TOKEN and "
+                        "AGENT_LEDGER_FILE_ID (assistant's own Google "
+                        "credential), or --store-file for a local copy"
                     }
                 )
             )

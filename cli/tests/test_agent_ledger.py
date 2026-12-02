@@ -116,12 +116,19 @@ def test_update_and_claim_post_under_the_given_key():
     assert res["key"] == "task-abc123def456"
 
 
-def test_viewform_share_link_converted_to_formresponse():
-    rc, res = run_cli(
+def test_viewform_share_link_converted_to_formresponse(monkeypatch):
+    monkeypatch.delenv("AGENT_LEDGER_SHEET_ID", raising=False)
+    captured = {}
+
+    def fake_post_row(form_url, source, note, status, link, dry_run):
+        captured["form_url"] = form_url
+        return {"submitted": True}
+
+    monkeypatch.setattr(agent_ledger, "post_row", fake_post_row)
+    rc, _ = run_cli(
         [
             "--form-url",
             "https://docs.google.com/forms/d/e/TEST/viewform?usp=header",
-            "--dry-run",
             "post",
             "--source",
             "t",
@@ -130,9 +137,7 @@ def test_viewform_share_link_converted_to_formresponse():
         ]
     )
     assert rc == 0
-    # formResponse conversion is internal; preserve the form path's response
-    # contract (no form_url key returned).
-    assert "form_url" not in res
+    assert captured["form_url"].endswith("/formResponse")
 
 
 def test_form_field_ids_and_statuses_unchanged():
