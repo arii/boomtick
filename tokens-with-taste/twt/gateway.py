@@ -178,6 +178,7 @@ def eligible_models(catalog, provider, body):
             m
             for m in candidates
             if m["tools"]
+            and not m.get("free")
             and (m.get("context_length") or 0) >= size
             and not WEAK_VARIANT.search(m["id"])
         ]
