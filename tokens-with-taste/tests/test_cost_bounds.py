@@ -1,6 +1,8 @@
 import asyncio
 import json
 import math
+import sqlite3
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import httpx
@@ -9,6 +11,7 @@ from test_gateway import REQUEST, reply, run, setup
 from twt.catalog import normalize
 from twt.costs import cost_upper_bound
 from twt.gateway import create_app
+from twt.store import Store, now
 
 MODEL = {
     "input_price": 0.00000015,
@@ -250,6 +253,45 @@ def test_daily_spend_sums_attempt_bounds_instead_of_trace_aggregate(store, monke
     trace.pop("cost_basis")
     monkeypatch.setattr(store, "traces", lambda _: [trace])
     assert store.spend_today() == expected
+
+
+def test_daily_spend_backfill_and_transactional_updates(tmp_path, monkeypatch):
+    path = tmp_path / "legacy.sqlite3"
+    timestamp = now()
+    yesterday = (datetime.fromisoformat(timestamp) - timedelta(days=1)).isoformat()
+    legacy = [
+        {"called": True, "provider": "paid", "cost_usd": 1.25},
+        {"called": True, "provider": "free", "cost_usd": None},
+        {"called": False, "provider": "paid", "cost_usd": None},
+    ]
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE traces (id TEXT PRIMARY KEY, timestamp TEXT, data TEXT)"
+        )
+        db.executemany(
+            "INSERT INTO traces VALUES (?, ?, ?)",
+            [
+                ("old", yesterday, json.dumps({"attempts": legacy})),
+                ("today", timestamp, json.dumps({"attempts": legacy})),
+            ],
+        )
+    store = Store(path)
+    assert math.isinf(store.spend_today())
+    assert store.spend_today({"free"}) == 1.25
+    monkeypatch.setattr(store, "traces", lambda *_: pytest.fail("read trace bodies"))
+    receipt = {
+        "trace_id": "new",
+        "timestamp": timestamp,
+        "attempts": [{"called": True, "provider": "paid", "cost_usd": 0.25}],
+    }
+    store.save_trace(receipt)
+    with pytest.raises(sqlite3.IntegrityError):
+        store.save_trace(receipt)
+    assert store.spend_today({"free"}) == 1.50
+    store.close()
+    store = Store(path)
+    assert store.spend_today({"free"}) == 1.50
+    store.close()
 
 
 @pytest.mark.parametrize("provider_cap,router_cap", [(32768, 4096), (8192, 65536)])
