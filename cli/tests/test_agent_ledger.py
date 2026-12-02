@@ -171,7 +171,7 @@ def test_align_row_places_values_under_live_headers():
     ]
 
 
-def test_align_row_keeps_unknown_columns_blank_and_appends_missing_ones():
+def test_align_row_errors_if_required_header_missing():
     headers = ["Timestamp", "Agent / Source", "Status", "Item / Note", "Filed"]
     values = {
         "timestamp": "ts",
@@ -180,14 +180,12 @@ def test_align_row_keeps_unknown_columns_blank_and_appends_missing_ones():
         "note": "n",
         "link": "task-abc",
     }
-    assert agent_ledger.align_row(headers, values) == [
-        "ts",
-        "t",
-        "Act",
-        "n",
-        "",
-        "task-abc",
-    ]
+    try:
+        agent_ledger.align_row(headers, values)
+        assert False, "expected ValueError"
+    except ValueError as e:
+        assert "missing required Sheet columns" in str(e)
+        assert "link" in str(e)
 
 
 def test_sheet_id_env_enables_direct_append():

@@ -55,10 +55,6 @@ SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
 SHEET_RANGE = os.environ.get("AGENT_LEDGER_SHEET_RANGE", "A1")
 HEADER_RANGE = "A1:Z1"
 
-# Response Sheet columns in Form order. Direct appends use this fixed order;
-# no live header read is needed.
-SHEET_COLUMNS = ["Timestamp", "Agent / Source", "Status", "Item / Note", "Link"]
-
 HEADER_KEYS = {
     "timestamp": "timestamp",
     "agent / source": "source",
@@ -74,9 +70,16 @@ HEADER_KEYS = {
 
 def post_row(form_url, source, note, status, link, dry_run=False):
     """Submit one Form response. Returns a small dict describing the write."""
-    fields = {F_SOURCE: source, F_STATUS: status, F_ITEM: note, F_LINK: link}
+    # Preserve existing form behavior: missing link posts as an empty string,
+    # never the literal "None".
+    fields = {
+        F_SOURCE: source,
+        F_STATUS: status,
+        F_ITEM: note,
+        F_LINK: link or "",
+    }
     if dry_run:
-        return {"dry_run": True, "form_url": form_url, "fields": fields}
+        return {"dry_run": True, "fields": fields}
     data = urllib.parse.urlencode(fields).encode()
     req = urllib.request.Request(
         form_url,
@@ -84,14 +87,17 @@ def post_row(form_url, source, note, status, link, dry_run=False):
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
-        body = resp.read().decode("utf-8", "replace")
-    return {
-        "submitted": resp.status == 200,
-        "source": source,
-        "note": note,
-        "status": status,
-        "link": link,
-    }
+        # Preserve existing behavior: do not consume the response body.
+        # The legacy path returned solely based on HTTP status, and reading the
+        # body could introduce a new failure mode (e.g., truncated/stalled body).
+        return {
+            "submitted": resp.status == 200,
+            "http_status": resp.status,
+            "source": source,
+            "note": note,
+            "status": status,
+            "link": link or None,
+        }
 
 
 def sheet_append_url(sheet_id, range_=SHEET_RANGE):
@@ -118,20 +124,23 @@ def sheet_values_url(sheet_id, range_):
 def align_row(headers, values):
     """Place values under their header names, in the Sheet's column order.
 
-    Columns the CLI does not write stay blank; values with no matching header
-    are appended to the right, which is where the hook adds new columns.
+    We require the response Sheet header to include the canonical columns the
+    hook expects. If any are missing, fail rather than guessing a column order.
     """
-    row = [""] * len(headers)
-    placed = set()
+    header_map = {}
     for i, header in enumerate(headers):
-        key = HEADER_KEYS.get(header.strip().lower())
-        if key and key in values and key not in placed:
-            row[i] = values[key]
-            placed.add(key)
-    for key in ("timestamp", "source", "status", "note", "link"):
-        if key in values and key not in placed:
-            row.append(values[key])
-            placed.add(key)
+        key = HEADER_KEYS.get(str(header).strip().lower())
+        if key and key not in header_map:
+            header_map[key] = i
+
+    required = ("timestamp", "source", "status", "note", "link")
+    missing = [k for k in required if k not in header_map]
+    if missing:
+        raise ValueError("missing required Sheet columns: %s" % ", ".join(missing))
+
+    row = [""] * len(headers)
+    for key in required:
+        row[header_map[key]] = values.get(key, "")
     return row
 
 
@@ -190,7 +199,13 @@ def append_sheet_row(sheet_id, source, note, status, link, dry_run=False, token=
             "to a Drive/Sheets access token, or unset AGENT_LEDGER_SHEET_ID to "
             "post through the Form"
         }
-    row = align_row(SHEET_COLUMNS, values)
+    header_values = fetch_sheet_values(sheet_id, token, HEADER_RANGE)
+    if not header_values or not any(str(h).strip() for h in header_values[0]):
+        return {"error": "could not read a non-empty Agent Ledger Sheet header"}
+    try:
+        row = align_row(header_values[0], values)
+    except ValueError as e:
+        return {"error": str(e)}
     req = sheet_append_request(sheet_id, row, token)
     with urllib.request.urlopen(req, timeout=30) as resp:
         payload = json.loads(resp.read().decode("utf-8", "replace") or "{}")
@@ -205,32 +220,27 @@ def append_sheet_row(sheet_id, source, note, status, link, dry_run=False, token=
 
 def load_snapshots(args):
     if args.store_file:
-        if not os.path.exists(args.store_file):
-            print(json.dumps({"error": "no store at %s" % args.store_file}))
-            sys.exit(1)
         with open(args.store_file) as f:
             text = f.read()
     else:
         # Default: the ledger-hook's snapshot export in Drive.
-        file_id = args.file_id or FILE_ID
-        token = args.token or TOKEN
+        file_id = os.environ.get("AGENT_LEDGER_FILE_ID", "")
+        token = os.environ.get("AGENT_LEDGER_TOKEN", "")
         if not file_id or not token:
             print(
                 json.dumps(
                     {
-                        "error": "no snapshot export: pass --store-file or set "
-                        "AGENT_LEDGER_FILE_ID and AGENT_LEDGER_TOKEN"
+                        "error": "missing Drive snapshot settings: set AGENT_LEDGER_FILE_ID and AGENT_LEDGER_TOKEN, or pass --store-file",
                     }
                 )
             )
             sys.exit(1)
         req = urllib.request.Request(
-            "https://www.googleapis.com/drive/v3/files/%s?alt=media"
-            % urllib.parse.quote(file_id, safe=""),
+            "https://www.googleapis.com/drive/v3/files/%s?alt=media" % file_id,
             headers={"Authorization": "Bearer " + token},
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
-            text = resp.read().decode("utf-8", "replace")
+            text = resp.read().decode("utf-8")
     lines = [l for l in text.splitlines() if l.strip()]
     return [json.loads(l) for l in lines if json.loads(l).get("type") == "snapshot"]
 
@@ -304,13 +314,12 @@ def main():
     ap.add_argument(
         "--sheet-id", default=__import__("os").environ.get("AGENT_LEDGER_SHEET_ID")
     )
-    ap.add_argument(
-        "--file-id", default=__import__("os").environ.get("AGENT_LEDGER_FILE_ID")
-    )
-    ap.add_argument(
-        "--token", default=__import__("os").environ.get("AGENT_LEDGER_TOKEN")
-    )
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument(
+        "--token",
+        default=__import__("os").environ.get("AGENT_LEDGER_TOKEN"),
+        help="Drive/Sheets OAuth access token (used for --sheet-id append and read)",
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def add_write(p, need_note=True, need_key=False):
