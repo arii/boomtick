@@ -3,6 +3,25 @@ import math
 from decimal import ROUND_CEILING, Decimal, DecimalException
 
 
+def openai_usage_cost(payload, model, prompt, completion):
+    details = payload["usage"].get("prompt_tokens_details")
+    cached = details.get("cached_tokens", 0) if isinstance(details, dict) else 0
+    if type(cached) is not int or not 0 <= cached <= prompt:
+        return None
+    price = model.get("cached_input_price")
+    if cached and (
+        type(price) not in (int, float)
+        or not math.isfinite(price)
+        or not 0 <= price <= model["input_price"]
+    ):
+        return None
+    return (
+        (prompt - cached) * model["input_price"]
+        + cached * (price or 0)
+        + completion * model["output_price"]
+    )
+
+
 def cost_upper_bound(request, model, observed=None):
     """Reserve one token per serialized UTF-8 byte plus rounded chat overhead.
 

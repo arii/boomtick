@@ -26,7 +26,7 @@ from .catalog import (
     ollama_running_context,
     require_local_ollama,
 )
-from .costs import cost_upper_bound
+from .costs import cost_upper_bound, openai_usage_cost
 from .store import Store, now
 
 
@@ -676,6 +676,10 @@ class Gateway:
             provider_id = provider["id"]
             if (
                 provider_id in disabled
+                or (
+                    provider_id == "openai"
+                    and (max_cost is None or self.store.openai_spend_today()["blocked"])
+                )
                 or missing(provider)
                 or (
                     privacy == "strict"
@@ -932,6 +936,9 @@ class Gateway:
             if provider["id"] in disabled_providers():
                 attempt["reason"] = "disabled by account policy"
                 continue
+            if provider["id"] == "openai" and max_cost is None:
+                attempt["reason"] = "OpenAI requires a request cost ceiling"
+                continue
             missing_keys = missing(provider)
             if missing_keys:
                 absent.update(missing_keys)
@@ -1056,7 +1063,10 @@ class Gateway:
                 cancelled = trace["trace_id"] in self.cancelled or (
                     disconnected and await disconnected()
                 )
-                ready = not cancelled
+                ready = not cancelled and not (
+                    provider["id"] == "openai"
+                    and self.store.openai_spend_today()["blocked"]
+                )
             finally:
                 if not ready:
                     async with self.lock:
@@ -1073,6 +1083,9 @@ class Gateway:
                 }
                 trace["http_status"] = 499
                 break
+            if not ready:
+                attempt["reason"] = "OpenAI daily spend tripwire"
+                continue
             free_model = (
                 model["free"]
                 and model["input_price"] == 0
@@ -1163,9 +1176,13 @@ class Gateway:
                     and attempt["prompt_tokens"] is not None
                     and attempt["completion_tokens"] is not None
                 ):
+                    prompt = attempt["prompt_tokens"]
+                    completion = attempt["completion_tokens"]
                     attempt["cost_usd"] = (
-                        attempt["prompt_tokens"] * model["input_price"]
-                        + attempt["completion_tokens"] * model["output_price"]
+                        openai_usage_cost(payload, model, prompt, completion)
+                        if provider["id"] == "openai"
+                        else prompt * model["input_price"]
+                        + completion * model["output_price"]
                     )
                 cooldown = max(
                     MIN_FAILURE_COOLDOWN_SECONDS,
@@ -1456,6 +1473,10 @@ def create_app(store=None, client=None, configuration=None):
                 if not m["id"].endswith(":batch")
             ],
         }
+
+    @app.get("/v1/spend/openai")
+    async def openai_spend():
+        return storage.openai_spend_today(split=True)
 
     @app.post("/v1/chat/completions")
     async def complete(request: Request):

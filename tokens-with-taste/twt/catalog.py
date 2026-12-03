@@ -77,7 +77,17 @@ def catalog_models(store, configuration):
         if m["free"] or m["provider"] in free_providers
         else m
         for m in store.models()
-        if m["provider"] != "ollama" and m["provider"] not in disabled
+        if m["provider"] != "ollama"
+        and m["provider"] not in disabled
+        and (
+            m["provider"] != "openai"
+            or (
+                not m["free"]
+                and (m["input_price"] or 0) > 0
+                and (m["output_price"] or 0) > 0
+                and any(p["id"] == "openai" and not missing(p) for p in configuration)
+            )
+        )
     ]
 
 
@@ -199,6 +209,11 @@ def normalize(provider, row, prices, router):
         "max_output_tokens": output_cap(provider, row, metadata, reference, prices),
         "input_price": 0.0 if free else input_price,
         "output_price": 0.0 if free else output_price,
+        **(
+            {"cached_input_price": number(metadata.get("cache_read_input_token_cost"))}
+            if provider["id"] == "openai"
+            else {}
+        ),
         "free": free,
         "rpm": rpm,
         "daily": known.get("daily"),
