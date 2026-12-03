@@ -54,6 +54,14 @@ function allowlist(value) {
   return (value || '').split(',').map(item => item.trim()).filter(Boolean);
 }
 
+// With either allowlist empty every row is ineligible, and the scan would stamp them SKIPPED for good.
+// Abort before any write instead.
+function requireAllowlists(props) {
+  if (!allowlist(props.ALLOWED_SOURCES).length || !allowlist(props.ALLOWED_REPOS).length) {
+    throw new Error('Set ALLOWED_SOURCES and ALLOWED_REPOS in Script Properties before filing.');
+  }
+}
+
 function eligible(row, props) {
   if (row.status !== 'Act' || !allowlist(props.ALLOWED_SOURCES).includes(row.source)) {
     return false;
@@ -187,6 +195,7 @@ function onFormSubmit(e) {
   const row = {source, note, status, link, timestamp: answer('Timestamp')};
   const store = PropertiesService.getScriptProperties();
   const props = store.getProperties();
+  requireAllowlists(props);
   if (!eligible(row, props)) {
     console.info('Agent Ledger: ignored ineligible submission.');
     return;
@@ -216,7 +225,13 @@ function processRow(row, range, store, props) {
     if (intakeColumn >= 0 && sheet.getRange(range.getRow(), intakeColumn + 1, 1, 1).getValues()[0][0]) return 'done';
     const keys = intakeKeys(row, store);
     writeIntakeColumns(range, keys);
-    intake(row, range, store, props);
+    try {
+      intake(row, range, store, props);
+    } catch (error) {
+      // Clear the intake columns just written so the next scan retries the row instead of skipping it.
+      writeIntakeColumns(range, {intake_id: '', dedupe_hash: '', missing_fields: '', status: ''});
+      throw error;
+    }
     // Remember the title/repo only once an issue exists, so a failed run is not a duplicate.
     const issueUrl = store.getProperty('created:' + dedupKey(row));
     if (keys.status === 'NEW' && issueUrl) store.setProperty(HASH_MARKER + keys.dedupe_hash, issueUrl);
@@ -245,6 +260,7 @@ function scanPendingRows() {
   const sheet = spreadsheet.getSheets().find(candidate => candidate.getFormUrl()) || spreadsheet.getSheets()[0];
   const store = PropertiesService.getScriptProperties();
   const props = store.getProperties();
+  requireAllowlists(props);
   const watermark = Number(store.getProperty(SCAN_WATERMARK) || 0);
   if (!watermark) {
     store.setProperty(SCAN_WATERMARK, String(sheet.getLastRow()));
@@ -267,6 +283,11 @@ function scanPendingRows() {
       source: cell('Agent / Source'), note: cell('Item / Note'), status: cell('Status'),
       link: cell('Link'), timestamp: cell('Timestamp'),
     };
+    // submitOutcome writes Done and Later as the Status of its own outcome rows; those are results, not intake.
+    if (row.status === 'Done' || row.status === 'Later') {
+      processedTo = rowNumber;
+      continue;
+    }
     const range = sheet.getRange(rowNumber, 1);
     if (!eligible(row, props)) {
       writeIntakeColumns(range, {intake_id: '', dedupe_hash: '', missing_fields: '', status: 'SKIPPED'});
@@ -276,8 +297,8 @@ function scanPendingRows() {
     if (processRow(row, range, store, props) === 'busy') break;
     processedTo = rowNumber;
   }
-  // Outcome rows appended while scanning land below processedTo's rows but are
-  // covered by advancing to the live last row: they are results, not intake.
+  // Outcome rows appended while scanning are skipped by their Done/Later status above,
+  // so they are never stamped SKIPPED and never filed.
   store.setProperty(SCAN_WATERMARK, String(processedTo));
 }
 

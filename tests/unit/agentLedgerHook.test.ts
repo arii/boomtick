@@ -286,13 +286,13 @@ describe('Agent Ledger submit writes intake columns', () => {
   const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
   const config = { ...props, GITHUB_APP_ID: '1' };
 
-  function setup(headers: string[] = HEADERS, lockFree = true) {
+  function setup(headers: string[] = HEADERS, lockFree = true, properties: Record<string, string | undefined> = config) {
     const stored = new Map<string, string>();
     const store = {
       getProperty: (name: string) => stored.get(name),
       setProperty: (name: string, value: string) => stored.set(name, value),
       setProperties: (values: Record<string, string>) => Object.entries(values).forEach(([k, v]) => stored.set(k, v)),
-      getProperties: () => ({ ...config }),
+      getProperties: () => ({ ...properties }),
     };
     const grid: string[][] = [[...headers]];
     const writes: { row: number; col: number; values: string[][] }[] = [];
@@ -351,7 +351,7 @@ describe('Agent Ledger submit writes intake columns', () => {
     };
     const cells = (rowNumber: number) => Object.fromEntries(grid[0].map((name, i) => [name, grid[rowNumber - 1][i]]));
     const issues = () => request.mock.calls.filter(([path]) => path.endsWith('/issues')).length;
-    return { grid, writes, submit, cells, issues, outcome, stored, releaseLock, processRow, scanPendingRows, sheet };
+    return { grid, writes, submit, cells, issues, outcome, request, stored, releaseLock, processRow, scanPendingRows, sheet };
   }
 
   const fullHash = sha('check queue\narii/remote-server');
@@ -497,6 +497,68 @@ describe('Agent Ledger submit writes intake columns', () => {
     const result = h.processRow(rowObj, range, store, config);
     expect(result).toBe('done');
     expect(h.issues()).toBe(1);
+  });
+
+  it.each([
+    { ALLOWED_SOURCES: '' },
+    { ALLOWED_REPOS: '' },
+    { ALLOWED_SOURCES: undefined },
+    { ALLOWED_REPOS: undefined },
+  ])('aborts a form submission with %j before any write', override => {
+    const h = setup(HEADERS, true, { ...config, ...override });
+    expect(() => h.submit(row.note)).toThrow('ALLOWED_SOURCES and ALLOWED_REPOS');
+    expect(h.writes).toEqual([]);
+    expect(h.issues()).toBe(0);
+    expect(h.outcome).not.toHaveBeenCalled();
+  });
+
+  it('aborts a scan with an empty allowlist before arming or advancing the watermark or stamping rows', () => {
+    const h = setup(HEADERS, true, { ...config, ALLOWED_SOURCES: '' });
+    h.grid.push(['11/26/2026', row.source, row.note, 'Act', '']);
+    expect(() => h.scanPendingRows()).toThrow('ALLOWED_SOURCES and ALLOWED_REPOS');
+    expect(h.stored.has('LAST_SCANNED_ROW')).toBe(false);
+    expect(h.writes).toEqual([]);
+    h.stored.set('LAST_SCANNED_ROW', '1');
+    expect(() => h.scanPendingRows()).toThrow();
+    expect(h.stored.get('LAST_SCANNED_ROW')).toBe('1');
+    expect(h.writes).toEqual([]);
+    expect(h.issues()).toBe(0);
+  });
+
+  it('never stamps SKIPPED on its own Done or Later outcome rows during a scan', () => {
+    const h = setup();
+    h.stored.set('LAST_SCANNED_ROW', '1');
+    h.grid.push(['11/26/2026', row.source, 'issue filed for x', 'Done', 'https://example.com/issue/1']);
+    h.grid.push(['11/26/2026', row.source, 'Busy: retry', 'Later', '']);
+    h.scanPendingRows();
+    expect(h.writes).toEqual([]);
+    expect(h.cells(2).status ?? '').toBe('');
+    expect(h.cells(3).status ?? '').toBe('');
+    expect(h.stored.get('LAST_SCANNED_ROW')).toBe('3');
+    expect(h.issues()).toBe(0);
+  });
+
+  it('clears the intake columns when filing throws, so the next scan retries and files the row', () => {
+    const h = setup();
+    h.stored.set('LAST_SCANNED_ROW', '1');
+    h.grid.push(['11/26/2026', row.source, row.note, 'Act', '']);
+    let failIssuePost = true;
+    h.request.mockImplementation((path: string) => {
+      if (path.endsWith('/issues') && failIssuePost) {
+        failIssuePost = false;
+        throw new Error('GitHub POST /repos/arii/remote-server/issues returned HTTP 500.');
+      }
+      return path.endsWith('/issues') ? { html_url: 'https://example.com/issue/1' } : {};
+    });
+    expect(() => h.scanPendingRows()).toThrow('HTTP 500');
+    expect(h.cells(2)).toMatchObject({ intake_id: '', dedupe_hash: '', missing_fields: '', status: '' });
+    expect(h.stored.get('LAST_SCANNED_ROW')).toBe('1');
+    expect(h.outcome).not.toHaveBeenCalled();
+
+    h.scanPendingRows();
+    expect(h.cells(2)).toMatchObject({ intake_id: 'ledger-intake-' + fullHash.slice(0, 24), dedupe_hash: fullHash, status: 'NEW' });
+    expect(h.outcome.mock.calls.filter(([, , status]) => status === 'Done')).toHaveLength(1);
+    expect(h.stored.get('LAST_SCANNED_ROW')).toBe('2');
   });
 
   it('arms watermark at current last row on initial scan run', () => {
