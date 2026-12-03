@@ -66,8 +66,16 @@ twt inspect TRACE_ID               # Markdown prompt/tokens/attempts/response di
 twt report                         # JSON spend/calls/tokens/flags per route/provider/model
 twt report --since 2026-11-16       # UTC date or ISO timestamp (inclusive)
 twt --db /path/to/private.db report # --db is a global option
+twt credits --config credits.json  # configured balances, expiry and known receipt spend
 python -m pytest -v
 ```
+
+`credits.json` is optional. It is keyed by provider name, for example
+`{"openrouter": {"balance_usd": 10, "expires_on": "2027-02-01"}}`.
+Use UTC calendar dates; omit either field if unknown. The report flags expired
+credits and those expiring within 14 days, including today. Balances are
+operator-provided, not queried or adjusted by receipt spend. Use the same
+`--since` as `twt report` to compare spend for a particular window.
 
 Default database: `~/.local/share/twt/catalog.sqlite3`; override with `TWT_DB`
 or `--db`. It contains **full prompts and responses**, including tool arguments.

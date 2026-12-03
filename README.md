@@ -43,6 +43,29 @@ Boomtick uses a direct standalone package, container, and composite action integ
 * **Review orchestration:** TypeScript clients call the Gemini REST API directly and combine specialist review results.
 * **Context retrieval:** The Python CLI includes dependency-graph and vector-store tools. The review context command returns direct dependencies and dependents; it does not run vector search.
 
+### Code review Action
+
+In a `pull_request` workflow, grant the job `contents: read` for checkout
+and `pull-requests: write` for the review comment. The job must have access to
+the Gemini secret and a writable built-in GitHub token; fork PR workflows
+normally do not have either.
+
+```yaml
+steps:
+  - uses: actions/checkout@v7
+    with:
+      fetch-depth: 0
+  - uses: arii/boomtick@<ref>
+    with:
+      gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+      fail-on-verdict: 'true'
+```
+
+Replace `<ref>` with a pinned commit. The Action defaults to `github.token`.
+A missing key or a runner exception fails the step regardless of
+`fail-on-verdict`. A completed review with a FAIL verdict fails the step
+only when that option is enabled.
+
 Documentation source check: November 21, 2026. Local documentation links and setup-shell syntax were checked against this repository. A fresh-machine installation, host registration and live API review were not executed as part of that check.
 
 ---

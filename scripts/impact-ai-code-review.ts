@@ -1,6 +1,6 @@
 import { orchestrateCodeReview } from '../lib/codeReviewOrchestrator';
 import { geminiCodeReviewClient } from './clients/geminiCodeReviewClient';
-import { runReviewScript, handleScriptError } from './utils/reviewScriptRunner';
+import { runReviewScript } from './utils/reviewScriptRunner';
 import { initializeGitHubAuth } from '../lib/githubAuth';
 import { finalizeVerdictGate } from '../lib/verdictGate';
 import { getPreviousReviewState } from '../lib/visualReviewUtils';
@@ -11,6 +11,9 @@ const ALL_REVIEW_TITLES = [
 ];
 
 async function main(): Promise<void> {
+  if (!process.env.GEMINI_API_KEY?.trim()) {
+    throw new Error('GEMINI_API_KEY is required for code review');
+  }
   await initializeGitHubAuth();
 
   await runReviewScript({
@@ -26,4 +29,7 @@ async function main(): Promise<void> {
   });
 }
 
-main().catch(error => handleScriptError(error, 'code review'));
+main().catch((error: unknown) => {
+  console.error('Code review failed:', error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+});
