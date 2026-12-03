@@ -1,5 +1,7 @@
 import json
+import math
 from collections import Counter
+from datetime import date
 
 
 def usage(payload):
@@ -116,3 +118,36 @@ def report(traces):
         fixes["FALLBACK_CASCADE"] = f"Repair or deprioritize {worst}; failures: {reasons}."
     return {"groups": [{"route": key[0], "provider": key[1], "model": key[2], **row}
                        for key, row in groups.items()], "flag_counts": all_flags, "fixes": fixes}
+
+
+def credit_rows(configured, groups, today):
+    spend = Counter()
+    unknown_cost = Counter()
+    for row in groups:
+        spend[row["provider"]] += row["spend_usd"]
+        unknown_cost[row["provider"]] += row["unknown_cost_calls"]
+    if not isinstance(configured, dict):
+        raise ValueError("credit configuration must be an object keyed by provider")
+
+    rows = []
+    for provider in configured.keys() | spend.keys():
+        entry = configured.get(provider, {})
+        if not isinstance(entry, dict):
+            raise ValueError(f"{provider}: expected a credit configuration object")
+        balance = entry.get("balance_usd")
+        if balance is not None and (
+            type(balance) not in (int, float) or not math.isfinite(balance) or balance < 0
+        ):
+            raise ValueError(f"{provider}: balance_usd must be a non-negative amount")
+        expiry = entry.get("expires_on")
+        if expiry is not None:
+            expiry = date.fromisoformat(expiry)
+        days = (expiry - today).days if expiry is not None else None
+        status = (
+            "Expiry unknown" if days is None else
+            "Expired" if days < 0 else
+            f"Expires in {days} day(s)" if days <= 14 else
+            "Active"
+        )
+        rows.append((provider, balance, expiry, spend[provider], unknown_cost[provider], status))
+    return sorted(rows, key=lambda row: (row[2] is None, row[2], row[0]))

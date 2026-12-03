@@ -3,10 +3,11 @@ import asyncio
 import json
 import sqlite3
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 
-from .audit import inspect_trace, report
+from .audit import credit_rows, inspect_trace, report
 from .catalog import catalog_models, configured_providers, sync
 from .store import Store
 
@@ -44,6 +45,11 @@ def main(argv=None):
     inspect.add_argument("trace_id")
     summary = commands.add_parser("report")
     summary.add_argument("--since", type=since_date)
+    credits = commands.add_parser("credits")
+    credits.add_argument(
+        "--config", type=Path, help="JSON provider credit configuration"
+    )
+    credits.add_argument("--since", type=since_date)
     args = parser.parse_args(argv)
     store = Store(args.db)
     try:
@@ -122,6 +128,26 @@ def main(argv=None):
             print(inspect_trace(trace))
         elif args.command == "report":
             print(json.dumps(report(store.traces(args.since)), indent=2))
+        elif args.command == "credits":
+            try:
+                configured = (
+                    json.loads(args.config.read_text(encoding="utf-8"))
+                    if args.config
+                    else {}
+                )
+                groups = report(store.traces(args.since))["groups"]
+                rows = credit_rows(configured, groups, datetime.now(UTC).date())
+            except (OSError, ValueError, TypeError, OverflowError) as error:
+                parser.exit(1, f"Credit report failed: {error}\n")
+            print(
+                "PROVIDER\tCONFIGURED BALANCE USD\tEXPIRES ON (UTC)\tKNOWN RECEIPT SPEND USD\tUNKNOWN COST CALLS\tSTATUS"
+            )
+            for provider, balance, expiry, spend, unknown, status in rows:
+                amount = "Unknown" if balance is None else str(balance)
+                date_label = "Unknown" if expiry is None else expiry.isoformat()
+                print(
+                    f"{provider}\t{amount}\t{date_label}\t{spend:.12g}\t{unknown}\t{status}"
+                )
     finally:
         store.close()
 
