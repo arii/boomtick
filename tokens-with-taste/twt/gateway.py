@@ -1237,13 +1237,13 @@ class Gateway:
                 # <thought>...</thought> text with no tool calls, which is
                 # unusable to a coding agent. Stripped thought-only turns
                 # stop in the empty branch below.
-                for choice in payload["choices"]:
-                    message = choice.get("message")
+                for completion_choice in payload["choices"]:
+                    message = completion_choice.get("message")
                     if not isinstance(message, dict):
                         continue
                     cleaned = strip_leaked_thoughts(message.get("content"))
                     if cleaned is not message.get("content"):
-                        choice["message"] = {**message, "content": cleaned}
+                        completion_choice["message"] = {**message, "content": cleaned}
                 empty = [
                     c
                     for c in payload["choices"]
