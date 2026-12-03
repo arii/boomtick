@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { publishSkippedReview } from './visualReviewUtils';
 
 export async function runWithConcurrencyLimit(
   taskQueue: Array<() => Promise<void>>,
@@ -71,19 +72,23 @@ export async function checkReviewQuota(
   getPrevState: (title: string) => Promise<any>
 ): Promise<boolean> {
   if (existingCount >= maxReviews) {
-    console.log(`⏭️  Skipping ${botName} — ${existingCount}/${maxReviews} reviews already posted.`);
+    const reason = `${existingCount}/${maxReviews} reviews already posted for ${botName}.`;
+    console.log(`⏭️  Skipping review — ${reason}`);
     await fs.promises.writeFile(
       agentReportPath,
-      `## ${reportTitle}\n\nSkipped: review quota (${maxReviews}) already met.\n`
+      `## ${reportTitle}\n\nNo review ran: ${reason}\n`
     );
     const prevState = await getPrevState(reportTitle);
+    const llmVerdict = deriveVerdictFromPrevState(prevState) === 'fail' ? 'fail' : 'warn';
     await writeVerdictJson(path.join(artifactsDir, `${reportFileName.replace('.md', '')}-verdict.json`), {
-      passed: true,
-      highCount: 0,
+      passed: false,
+      highCount: prevState?.findings?.filter(isOpenBlockingFinding).length ?? 0,
       routes: [],
-      llmVerdict: deriveVerdictFromPrevState(prevState),
+      llmVerdict,
+      skipReason: 'REVIEW_COUNT_LIMIT',
       state: prevState || { findings: [] }
     });
+    await publishSkippedReview(reason);
     return true; // Quota met, skip review
   }
   return false; // Quota not met, continue review

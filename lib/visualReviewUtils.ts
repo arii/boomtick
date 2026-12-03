@@ -691,6 +691,74 @@ async function _postPRIssueComment(
   console.log('✅ Posted PR comment');
 }
 
+export const SKIPPED_REVIEW_TITLE = 'AI review skipped: budget exhausted';
+
+async function reviewEvent() {
+  const { GITHUB_TOKEN: token, GITHUB_REPOSITORY: repo, PR_NUMBER: number, GITHUB_EVENT_PATH: eventPath } = process.env;
+  if (!token || !repo || !number || !eventPath) return;
+  const event = JSON.parse(await fs.promises.readFile(eventPath, 'utf8'));
+  if (!event.pull_request) return;
+  const head = event.pull_request?.head?.sha;
+  if (String(event.pull_request?.number) !== number || !/^[a-f0-9]{40}$/.test(head)) {
+    throw new Error('Cannot publish a skipped AI review without the event PR head');
+  }
+  const api = `https://api.github.com/repos/${repo}`;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'Content-Type': 'application/json',
+  };
+  return { api, headers, head, number };
+}
+
+export async function publishSkippedReview(reason: string): Promise<void> {
+  const context = await reviewEvent();
+  if (!context) return;
+  const { api, headers, head, number } = context;
+  const existing = await fetch(`${api}/labels/unreviewed`, { headers });
+  if (existing.status === 404) {
+    const created = await fetch(`${api}/labels`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ name: 'unreviewed', color: 'fbca04' }),
+    });
+    if (!created.ok && created.status !== 422) {
+      throw new Error(`Could not create the unreviewed label (HTTP ${created.status})`);
+    }
+  } else if (!existing.ok) {
+    throw new Error(`Could not read the unreviewed label (HTTP ${existing.status})`);
+  }
+  const label = await fetch(`${api}/issues/${number}/labels`, {
+    method: 'POST', headers, body: JSON.stringify({ labels: ['unreviewed'] }),
+  });
+  if (!label.ok || !(await label.json()).some((item: { name: string }) => item.name === 'unreviewed')) {
+    throw new Error(`GitHub did not apply the unreviewed label (HTTP ${label.status})`);
+  }
+  const check = await fetch(`${api}/check-runs`, {
+    method: 'POST', headers, body: JSON.stringify({
+      name: 'AI review coverage',
+      head_sha: head,
+      status: 'completed',
+      conclusion: 'neutral',
+      output: { title: SKIPPED_REVIEW_TITLE, summary: `No complete review ran: ${reason}` },
+    }),
+  });
+  if (!check.ok) throw new Error(`Could not publish skipped AI review (HTTP ${check.status})`);
+}
+
+export async function clearReviewHold(): Promise<void> {
+  const context = await reviewEvent();
+  if (!context) return;
+  const { api, headers, head, number } = context;
+  const pr = await fetch(`${api}/pulls/${number}`, { headers });
+  if (!pr.ok) throw new Error(`Could not verify review head (HTTP ${pr.status})`);
+  const current = await pr.json();
+  if (current.head.sha !== head || !current.labels.some((label: { name: string }) => label.name === 'unreviewed')) return;
+  const removal = await fetch(`${api}/issues/${number}/labels/unreviewed`, { method: 'DELETE', headers });
+  if (!removal.ok && removal.status !== 404) {
+    throw new Error(`Could not clear the unreviewed label (HTTP ${removal.status})`);
+  }
+}
+
 export async function postPRComment(
   body: string,
   reportTitle: string,
