@@ -463,7 +463,8 @@ def test_model_id_inside_reason_still_gets_named(store, monkeypatch):
     assert "p0 (request): request too large" in payload["error"]["message"]
 
 
-def test_nebius_empty_length_reply_keeps_cost_without_retry(store, monkeypatch):
+@pytest.mark.parametrize("model", ["default", "route:strong"])
+def test_nebius_empty_length_reply_keeps_cost_without_retry(store, monkeypatch, model):
     configuration = setup(store, monkeypatch, count=1, provider_ids=("nebius",))
     sent = []
 
@@ -474,7 +475,7 @@ def test_nebius_empty_length_reply_keeps_cost_without_retry(store, monkeypatch):
         return httpx.Response(200, json=payload)
 
     payload, status, headers = run(
-        store, configuration, handler, {**REQUEST, "max_tokens": 8192}
+        store, configuration, handler, {**REQUEST, "model": model, "max_tokens": 8192}
     )
     assert sent == [8192]
     assert status == 502 and "finish_reason length" in payload["error"]["message"]
