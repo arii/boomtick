@@ -1063,10 +1063,7 @@ class Gateway:
                 cancelled = trace["trace_id"] in self.cancelled or (
                     disconnected and await disconnected()
                 )
-                ready = not cancelled and not (
-                    provider["id"] == "openai"
-                    and self.store.openai_spend_today()["blocked"]
-                )
+                ready = not cancelled
             finally:
                 if not ready:
                     async with self.lock:
@@ -1083,9 +1080,6 @@ class Gateway:
                 }
                 trace["http_status"] = 499
                 break
-            if not ready:
-                attempt["reason"] = "OpenAI daily spend tripwire"
-                continue
             free_model = (
                 model["free"]
                 and model["input_price"] == 0
@@ -1106,12 +1100,13 @@ class Gateway:
                         "dropped_parts": dropped,
                         "reason": "Workers AI accepts only string content; non-text parts left out",
                     }
-            if max_cost is not None and not free_model:
+            is_openai = provider["id"] == "openai"
+            bound_details = {}
+            if max_cost is not None and (is_openai or not free_model):
                 # Request cost ceiling (X-Max-Cost-Usd): this attempt's worst case plus every
                 # earlier called attempt's actual or reserved cost must fit, or it is never sent.
-                bound = cost_upper_bound(attempt["request"], model).get(
-                    "cost_upper_bound_usd"
-                )
+                bound_details = cost_upper_bound(attempt["request"], model)
+                bound = bound_details.get("cost_upper_bound_usd")
                 committed = [
                     a["cost_usd"]
                     if a["cost_usd"] is not None
@@ -1137,6 +1132,21 @@ class Gateway:
                         if reservation in window:
                             window.remove(reservation)
                     continue
+            if is_openai:
+                day = self.store.reserve_openai_attempt(
+                    trace_id, bound_details.get("cost_upper_bound_usd")
+                )
+                if day is None:
+                    attempt["reason"] = (
+                        "OpenAI daily spend tripwire: worst case exceeds remaining daily budget"
+                    )
+                    attempt["request"] = None
+                    async with self.lock:
+                        window = self.calls[key]
+                        if reservation in window:
+                            window.remove(reservation)
+                    continue
+                attempt["openai_day"] = day
             attempt["called"] = True
             if strong:
                 trace["attempts"].append(attempt)
@@ -1334,7 +1344,9 @@ class Gateway:
                 if attempt["http_status"] != 429:
                     hard_failure = True
                 attempt["latency_ms"] = (self.clock() - request_start) * 1000
-                if not model["free"] and attempt["cost_usd"] is None:
+                if is_openai and attempt["cost_usd"] is None:
+                    attempt.update(bound_details)
+                if (is_openai or not model["free"]) and attempt["cost_usd"] is None:
                     attempt.update(cost_upper_bound(attempt["request"], model, attempt))
         if response_payload is None:
             reasons = "; ".join(
