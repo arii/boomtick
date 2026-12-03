@@ -1,67 +1,40 @@
 import { z } from "zod";
 import { resolveRepo } from "../lib/gitRemote.js";
 import { runTDCli } from "../lib/tdCli.js";
-import { GithubIssueInputSchema, GithubIssueResponseSchema } from "./contract.js";
+import { GithubIssueDetailSchema, GithubIssueInputSchema, GithubIssueResponseSchema } from "./contract.js";
 
 export { GithubIssueInputSchema };
 
-/** The td issue payload shape this handler guarantees, matching the
- * GithubIssueResponse wire schema (camelCase). */
-export interface NormalizedIssue {
-  number: number;
-  title: string;
-  body: string | null;
-  state: string;
-  htmlUrl: string | null;
+const TdIssueSchema = GithubIssueDetailSchema.omit({ htmlUrl: true }).extend({
+  number: z.number().int().positive(),
+  title: z.string().min(1),
+  state: z.enum(["open", "closed"]),
+  html_url: z.string().nullable().default(null),
+});
+
+const TdCommentSchema = z.object({
+  id: z.number().int().positive(),
+  html_url: z.string(),
+  body: z.string(),
+  user: z.object({ login: z.string() }).nullable(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+export function normalizeTdIssue(raw: unknown) {
+  const { html_url, ...issue } = TdIssueSchema.parse(raw);
+  return { ...issue, htmlUrl: html_url };
 }
 
-interface NormalizedComment {
-  id: number | null;
-  url: string | null;
-  body: string | null;
-  author: string | null;
-  createdAt: string | null;
-  updatedAt: string | null;
-}
-
-// td emits snake_case issue/comment payloads; normalize to the wire shape
-// so runtime output always matches the served JSON schema. Unknown input
-// shapes degrade to null fields, never to a failed parse on success.
-export function normalizeTdIssue(raw: unknown): NormalizedIssue {
-  const issue = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const number = Number(issue.number ?? 0);
+function normalizeTdComment(raw: unknown) {
+  const comment = TdCommentSchema.parse(raw);
   return {
-    // A malformed number must not surface as NaN in the typed response.
-    number: Number.isFinite(number) ? number : 0,
-    title: typeof issue.title === "string" ? issue.title : "",
-    body: typeof issue.body === "string" ? issue.body : null,
-    state: typeof issue.state === "string" ? issue.state : "unknown",
-    htmlUrl:
-      typeof issue.html_url === "string"
-        ? issue.html_url
-        : typeof issue.htmlUrl === "string"
-          ? issue.htmlUrl
-          : null,
-  };
-}
-
-function normalizeTdComment(raw: unknown): NormalizedComment {
-  const comment = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const user = (comment.user && typeof comment.user === "object" ? comment.user : null) as
-    | { login?: unknown }
-    | null;
-  return {
-    id: typeof comment.id === "number" ? comment.id : null,
-    url:
-      typeof comment.html_url === "string"
-        ? comment.html_url
-        : typeof comment.url === "string"
-          ? comment.url
-          : null,
-    body: typeof comment.body === "string" ? comment.body : null,
-    author: typeof user?.login === "string" ? user.login : null,
-    createdAt: typeof comment.created_at === "string" ? comment.created_at : null,
-    updatedAt: typeof comment.updated_at === "string" ? comment.updated_at : null,
+    id: comment.id,
+    url: comment.html_url,
+    body: comment.body,
+    author: comment.user?.login ?? null,
+    createdAt: comment.created_at,
+    updatedAt: comment.updated_at,
   };
 }
 

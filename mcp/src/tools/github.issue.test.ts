@@ -93,12 +93,15 @@ describe("github_issue mode routing", () => {
     );
   });
 
-  it("degrades malformed td payloads to null fields instead of throwing on success", async () => {
+  it("rejects malformed td issue payloads", async () => {
     tdMock().mockResolvedValueOnce({ issue: { number: "not-a-number" } });
 
-    const res = await githubIssueHandler({ issueNumber: 8 });
+    await expect(githubIssueHandler({ issueNumber: 8 })).rejects.toThrow(/number/);
+  });
 
-    expect((res.issue as AnyRecord).number).toBe(0);
-    expect((res.issue as AnyRecord).title).toBe("");
+  it("rejects malformed td comment payloads", async () => {
+    tdMock().mockResolvedValueOnce({ comment: { id: "not-a-number" } });
+
+    await expect(githubIssueHandler({ issueNumber: 8, comment: "hi" })).rejects.toThrow(/id/);
   });
 });
