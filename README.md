@@ -1,31 +1,25 @@
 # Boomtick
 
-Boomtick provides developer tooling for GitHub work: a Python CLI, an MCP server, workflow helpers and Gemini review entrypoints. It includes verification pipelines used by Vite projects such as `arii/tech-dancer`.
-
-The repository keeps human design decisions separate from automated implementation and checks. A generated report is evidence to inspect, not permission to merge or deploy.
-
----
+Boomtick is developer tooling for GitHub work, combining a Python CLI, an MCP server, workflow helpers, Gemini review entrypoints and verification pipelines for projects such as `arii/tech-dancer`.
 
 ## Quick Start
 
-From a local clone, use Node.js 24, pnpm 10.28.2 and Python 3 (the CLI package declares Python 3.8 or newer; the separate tokens-with-taste gateway requires 3.11 or newer). The setup script installs dependencies and browser tooling, configures Git hooks and persists shell settings. Its validation step also attempts MCP host registration and context-index warming. Review these effects before running it:
+From a fresh clone, run the setup script in the repository root. It sets up Node.js 24, pnpm 10.28.2, Python dependencies, and browser tooling; it also configures Git hooks and saves shell settings. Its validation step attempts MCP host registration and context-index warming.
 
 ```bash
 ./setup-agent.sh
 ```
 
-Open a new shell after setup, or load its saved environment in your current shell. Build the MCP server explicitly before using its generated entrypoint:
+Load the saved environment and check the CLI:
 
 ```bash
 source "$HOME/.config/boomtick/env.sh"
-pnpm --filter @arii/boomtick-mcp run build
-
-# Register boomtick-mcp with local agent hosts (Antigravity CLI, Claude Code, Cursor, VS Code)
-td mcp install --execute
-
-# Or run directly via stdio
-node mcp/dist/index.js
+td doctor
 ```
+
+For MCP registration and direct stdio use, see [onboarding](docs/onboarding.md).
+
+The repository keeps human design decisions separate from automated implementation and checks. A generated report is evidence to inspect, not permission to merge or deploy.
 
 ---
 

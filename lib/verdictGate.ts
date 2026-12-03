@@ -2,6 +2,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ARTIFACTS_DIR } from './visualReviewConstants';
+import { SKIPPED_REVIEW_TITLE } from './visualReviewUtils';
 
 export type GateVerdict = 'pass' | 'warn' | 'fail' | 'unknown';
 
@@ -108,6 +109,9 @@ export function evaluateVerdictGate(
   } else {
     message = `AI review verdict: ${verdict.toUpperCase()}.`;
     if (verdict === 'warn' && data?.skipReason) message += ` Reason: ${sanitizeText(data.skipReason)}`;
+  }
+  if (data?.skipReason?.split(', ').some(reason => ['REVIEW_COUNT_LIMIT', 'RATE_LIMIT', 'EMPTY_REVIEW'].includes(reason))) {
+    message = `${SKIPPED_REVIEW_TITLE}. No complete review ran (${sanitizeText(data.skipReason)}).\n${message}`;
   }
 
   let note = '';
