@@ -426,11 +426,11 @@ describe('review policy matrix (#1403)', () => {
       }
     });
 
-    it('once the state has no open HIGH findings, a capped run is pass (the state, not the cap, decides)', async () => {
+    it('once the state has no open HIGH findings, a capped run stays green without a passing verdict', async () => {
       gh.existing = MAX_REVIEWS;
       gh.prevState = { findings: [open({ status: 'resolved' })] };
       const r = await run(cannedClient(vi.fn()));
-      expect([r.fileVerdict, r.gateVerdict, r.exitCode]).toEqual(['pass', 'pass', 0]);
+      expect([r.fileVerdict, r.gateVerdict, r.exitCode]).toEqual(['warn', 'warn', 0]);
     });
   });
 });

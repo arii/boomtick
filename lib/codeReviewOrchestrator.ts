@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { IMPACT_CONFIG } from '../scripts/impact-analysis.config';
 import { ARTIFACTS_DIR } from './visualReviewConstants';
-import { postPRComment, countExistingReviews, getPreviousReviewState } from './visualReviewUtils';
+import { postPRComment, countExistingReviews, getPreviousReviewState, publishSkippedReview, clearReviewHold } from './visualReviewUtils';
 import { runWithConcurrencyLimit, checkReviewQuota, writeVerdictJson, writeGracefulExitVerdict, createTaskErrorResult, isOpenBlockingFinding } from './sharedUtils';
 import { calculateEstimatedTokens, cleanupFeedback, batchFiles, calculateReviewHash, pruneCache, filterLowImpactFiles, filterUnifiedDiffByAST } from './codeReviewUtils';
 import type { CodeReviewSummary, CodeReviewResult, CodeReviewState, CodeReviewRole } from './codeReviewTypes';
@@ -704,12 +704,20 @@ export async function orchestrateCodeReview(
   const finalResult = aggregateReviewResults(allResults, prevState, newCache, initialSummary, orchestratorDurationMs);
   const isTruncated = finalResult.isTruncated || false;
   const finalSkipReason = finalResult.skipReason;
+  const budgetSkipped = finalSkipReason && finalSkipReason.split(', ').some(reason => reason === 'RATE_LIMIT' || reason === 'EMPTY_REVIEW');
   let report = generateCodeReviewMarkdown(finalResult, client, iteration);
 
   await fs.promises.writeFile(agentReportPath, report);
   console.log(`✅ Local report written to ${agentReportPath}`);
 
-  await postPRComment(report, client.reportTitle, finalResult.state, finalResult.llmVerdict);
+  if (budgetSkipped) {
+    await publishSkippedReview(finalSkipReason);
+  } else {
+    await postPRComment(report, client.reportTitle, finalResult.state, finalResult.llmVerdict);
+    if (finalResult.llmVerdict === 'pass' && allResults.length > 0 && allResults.every(isCompleteResult)) {
+      await clearReviewHold();
+    }
+  }
 
   const openHighFindings = finalResult.state?.findings?.filter(isOpenBlockingFinding) || [];
   const isFail = finalResult.llmVerdict === 'fail';
@@ -717,7 +725,7 @@ export async function orchestrateCodeReview(
   const safeReportFileName = path.basename(client.reportFileName);
   const verdictPath = path.join(ARTIFACTS_DIR, `${safeReportFileName.replace('.md', '')}-verdict.json`);
   await writeVerdictJson(verdictPath, {
-    passed: !isFail,
+    passed: !isFail && !budgetSkipped,
     highCount: openHighFindings.length || (isFail ? 1 : 0),
     routes: [],
     llmVerdict: finalResult.llmVerdict,
@@ -816,6 +824,10 @@ async function executeReviewTasks(
           }
 
           const hasValidFindings = Array.isArray(result.findings);
+          if (!result.feedback.trim() || result.skipReason === 'EMPTY_REVIEW') {
+            allResults.push({ ...result, llmVerdict: 'warn', skipReason: 'EMPTY_REVIEW' });
+            return;
+          }
           if (result.isTruncated || (result.parseError && !hasValidFindings)) {
             const reason = result.isTruncated
               ? "was truncated before completion (likely an output token limit)"
@@ -833,12 +845,14 @@ async function executeReviewTasks(
             console.warn(`⚠️ ${client.botName} had a parse error (${result.parseError}) but returned valid findings. Proceeding.`);
           }
 
-          result = reconcileVerdict(result, summary.fullDiff || summary.diffContext);
+          if (!result.skipReason) {
+            result = reconcileVerdict(result, summary.fullDiff || summary.diffContext);
+          }
           allResults.push(result);
           if (isCompleteResult(result)) newCache[hash] = result;
         } catch (err) {
           const errorMsg = err instanceof Error ? err.message : String(err);
-          const isRateLimit = errorMsg.includes('429') || errorMsg.toLowerCase().includes('rate limit');
+          const isRateLimit = /\b429\b|rate limit|resource_exhausted|quota|spend cap/i.test(errorMsg);
           const isInvalidApiKey = errorMsg.includes('API_KEY_INVALID') || errorMsg.includes('401') || errorMsg.includes('400') ||
                                   errorMsg.toLowerCase().includes('unauthorized') || errorMsg.toLowerCase().includes('not valid') ||
                                   errorMsg.toLowerCase().includes('permission');
@@ -987,6 +1001,7 @@ function aggregateReviewResults(
   } = combineReviewMetrics(allResults);
 
   const incomplete = allResults.length === 0 || isTruncated || skipReasons.size > 0 || allResults.some(result => result.parseError);
+  if (allResults.length === 0) skipReasons.add('EMPTY_REVIEW');
   // A finding reported by a task that did complete keeps that task's status (a resolved
   // finding stays resolved). Prior findings nobody reported come back through
   // restoreOmittedCodeFindings. Its snippet auto-resolve runs only when the review
@@ -1004,7 +1019,7 @@ function aggregateReviewResults(
     outputTokens: totalOutputTokens,
     cacheTokens: totalCacheTokens,
     cost: totalCost,
-    llmVerdict: keepFail ? 'fail' : finalVerdict,
+    llmVerdict: keepFail ? 'fail' : finalVerdict === 'pass' && skipReasons.has('EMPTY_REVIEW') ? 'warn' : finalVerdict,
     state: {
       findings,
       cache: pruneCache({ ...prevState?.cache, ...newCache }),
