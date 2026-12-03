@@ -307,6 +307,16 @@
       "unverified": "Authenticated account availability, quota and billing: needs API key"
     },
     {
+      "id": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "key_env": "OPENAI_API_KEY",
+      "map_prefix": "openai",
+      "default_disabled": true,
+      "strict": false,
+      "trains_on_free_tier": false,
+      "models": {}
+    },
+    {
       "id": "runware",
       "base_url": "https://api.runware.ai/v1",
       "key_env": "RUNWARE_API_KEY",

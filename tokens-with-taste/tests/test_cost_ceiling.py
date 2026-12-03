@@ -1,10 +1,12 @@
 import asyncio
 import random
+import uuid
 
 import httpx
 import pytest
 from test_gateway import REQUEST, reply, setup
 from twt.gateway import Gateway, create_app
+from twt.store import now
 
 OVERLOAD = {"error": {"message": "System is overloaded"}}
 # setup() prices: 0.001 in, 0.002 out. With max_tokens 100 the prompt rounds to
@@ -29,6 +31,49 @@ def worst_case(trace):
         for a in trace["attempts"]
         if a["called"]
     )
+
+
+def test_openai_requires_budget_and_charges_cached_usage(store, monkeypatch):
+    monkeypatch.setenv("TWT_ENABLED_PROVIDERS", "openai")
+    config = setup(store, monkeypatch, count=1, provider_ids=["openai"])
+    model = store.models()[0]
+    store.replace_models("openai", [{**model, "cached_input_price": 0.0001}])
+
+    def skip(_):
+        pytest.fail("OpenAI dispatched without sufficient headroom")
+
+    assert run(store, config, skip, None)[1] == 503
+    assert run(store, config, skip, 1.0)[1] == 503
+    payload = reply(prompt=30, completion=10)
+    payload["usage"]["prompt_tokens_details"] = {"cached_tokens": 20}
+    _, status, headers = run(
+        store, config, lambda _: httpx.Response(200, json=payload), BOUND
+    )
+    assert status == 200
+    assert store.trace(headers["X-Trace-Id"])["cost_usd"] == pytest.approx(0.032)
+    assert store.openai_spend_today()["cost_usd"] == pytest.approx(0.032)
+
+
+def test_openai_tripwire_blocks_upstream_and_reports_spend(store, monkeypatch):
+    monkeypatch.setenv("TWT_ENABLED_PROVIDERS", "openai")
+    config = setup(store, monkeypatch, count=1, provider_ids=["openai"])
+    trace_id = str(uuid.uuid4())
+    store.save_trace(
+        {
+            "trace_id": trace_id,
+            "timestamp": now(),
+            "attempts": [{"provider": "openai", "called": True, "cost_usd": 20.01}],
+        }
+    )
+    report = store.openai_spend_today(split=True)
+    assert report["blocked"]
+    assert report["traces"] == [
+        {"trace_id": trace_id, "cost_usd": 20.01, "unproven_attempts": 0}
+    ]
+    _, status, _ = run(
+        store, config, lambda _: pytest.fail("OpenAI dispatched after tripwire"), BOUND
+    )
+    assert status == 503
 
 
 def test_ceiling_below_worst_case_never_dispatches(store, monkeypatch):

@@ -5,6 +5,10 @@ import sqlite3
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+OPENAI_DAY_CAP_USD = 20
+OPENAI_DAY_ZONE = ZoneInfo("America/Los_Angeles")
 
 
 def now():
@@ -46,6 +50,7 @@ class Store:
         """)
         self.db.commit()
         self._backfill_daily_spend()
+        self._backfill_openai_spend()
         os.chmod(self.path, 0o600)
 
     def replace_models(self, provider, models):
@@ -152,6 +157,111 @@ class Store:
                 "DELETE FROM trace_reservations WHERE id=?", (trace["trace_id"],)
             )
             self._add_daily_spend(trace["timestamp"], trace["attempts"])
+            self._add_openai_spend(
+                trace["trace_id"], trace["timestamp"], trace["attempts"]
+            )
+
+    def _backfill_openai_spend(self):
+        exists = (
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='openai_daily'"
+        )
+        if self.db.execute(exists).fetchone():
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute(exists).fetchone():
+                return
+            self.db.execute("""
+                CREATE TABLE openai_daily (
+                    day TEXT PRIMARY KEY, cost REAL NOT NULL, unproven INTEGER NOT NULL)
+            """)
+            self.db.execute("""
+                CREATE TABLE openai_trace_spend (
+                    day TEXT NOT NULL, trace_id TEXT NOT NULL, cost REAL,
+                    unproven INTEGER NOT NULL, PRIMARY KEY(day, trace_id))
+            """)
+            for trace_id, timestamp, data in self.db.execute(
+                "SELECT id, timestamp, data FROM traces"
+            ):
+                self._add_openai_spend(
+                    trace_id, timestamp, json.loads(data)["attempts"]
+                )
+
+    def _add_openai_spend(self, trace_id, timestamp, attempts):
+        cost = 0.0
+        unproven = 0
+        called = False
+        for attempt in attempts:
+            if not attempt["called"] or attempt.get("provider") != "openai":
+                continue
+            called = True
+            value = attempt["cost_usd"]
+            if value is None or value == 0:
+                unproven += 1
+                historical = attempt.get("list_price_cost_usd")
+                value = (
+                    historical
+                    if historical is not None
+                    else attempt.get("cost_upper_bound_usd")
+                )
+                if value is None and attempt.get("http_status") in (
+                    400,
+                    401,
+                    403,
+                    404,
+                    429,
+                ):
+                    value = 0.0
+            elif type(value) in (int, float) and f"{value:.4f}" == "0.0000":
+                unproven += 1
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                cost = math.inf
+            else:
+                cost += value
+        if not called:
+            return
+        day = (
+            datetime.fromisoformat(timestamp)
+            .astimezone(OPENAI_DAY_ZONE)
+            .date()
+            .isoformat()
+        )
+        self.db.execute(
+            "INSERT INTO openai_trace_spend VALUES (?, ?, ?, ?)",
+            (day, trace_id, cost, unproven),
+        )
+        self.db.execute(
+            """INSERT INTO openai_daily VALUES (?, ?, ?)
+            ON CONFLICT(day) DO UPDATE SET cost = cost + excluded.cost,
+                unproven = unproven + excluded.unproven""",
+            (day, cost, unproven),
+        )
+
+    def openai_spend_today(self, *, split=False):
+        day = datetime.now(OPENAI_DAY_ZONE).date().isoformat()
+        row = self.db.execute(
+            "SELECT cost, unproven FROM openai_daily WHERE day=?", (day,)
+        ).fetchone()
+        cost, unproven = row if row else (0.0, 0)
+        result = {
+            "day": day,
+            "cost_usd": cost if math.isfinite(cost) else None,
+            "unproven_attempts": unproven,
+            "blocked": cost > OPENAI_DAY_CAP_USD,
+        }
+        if split and result["blocked"]:
+            result["traces"] = [
+                {
+                    "trace_id": trace_id,
+                    "cost_usd": amount if math.isfinite(amount) else None,
+                    "unproven_attempts": count,
+                }
+                for trace_id, amount, count in self.db.execute(
+                    "SELECT trace_id, cost, unproven FROM openai_trace_spend WHERE day=?",
+                    (day,),
+                )
+            ]
+        return result
 
     def _backfill_daily_spend(self):
         exists = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_spend'"
