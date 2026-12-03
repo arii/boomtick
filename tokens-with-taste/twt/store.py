@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-OPENAI_DAY_CAP_USD = 20
+OPENAI_DAY_CAP_USD = 4.0
 OPENAI_DAY_ZONE = ZoneInfo("America/Los_Angeles")
 
 
@@ -40,6 +40,11 @@ class Store:
             CREATE TABLE IF NOT EXISTS traces (
                 id TEXT PRIMARY KEY, timestamp TEXT NOT NULL, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS trace_reservations (id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS openai_reservations (
+                day TEXT NOT NULL, trace_id TEXT NOT NULL, cost REAL NOT NULL,
+                attempts INTEGER NOT NULL, PRIMARY KEY(day, trace_id));
+            CREATE INDEX IF NOT EXISTS openai_reservations_trace
+                ON openai_reservations(trace_id);
             CREATE TABLE IF NOT EXISTS attempts (
                 trace_id TEXT NOT NULL, ordinal INTEGER NOT NULL, data TEXT NOT NULL,
                 PRIMARY KEY(trace_id, ordinal));
@@ -139,6 +144,26 @@ class Store:
     def release_trace(self, trace_id):
         with self.db:
             self.db.execute("DELETE FROM trace_reservations WHERE id=?", (trace_id,))
+            self.db.execute(
+                "DELETE FROM openai_reservations WHERE trace_id=?", (trace_id,)
+            )
+
+    def reserve_openai_attempt(self, trace_id, bound):
+        if type(bound) not in (float, int) or not math.isfinite(bound) or bound <= 0:
+            return None
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            day = datetime.now(OPENAI_DAY_ZONE).date().isoformat()
+            cost, reserved, _, _ = self._openai_day_totals(day)
+            if math.fsum((cost, reserved, bound)) > OPENAI_DAY_CAP_USD:
+                return None
+            self.db.execute(
+                """INSERT INTO openai_reservations VALUES (?, ?, ?, 1)
+                ON CONFLICT(day, trace_id) DO UPDATE SET
+                    cost = cost + excluded.cost, attempts = attempts + 1""",
+                (day, trace_id, bound),
+            )
+        return day
 
     def save_trace(self, trace):
         with self.db:
@@ -159,6 +184,9 @@ class Store:
             self._add_daily_spend(trace["timestamp"], trace["attempts"])
             self._add_openai_spend(
                 trace["trace_id"], trace["timestamp"], trace["attempts"]
+            )
+            self.db.execute(
+                "DELETE FROM openai_reservations WHERE trace_id=?", (trace["trace_id"],)
             )
 
     def _backfill_openai_spend(self):
@@ -188,66 +216,69 @@ class Store:
                 )
 
     def _add_openai_spend(self, trace_id, timestamp, attempts):
-        cost = 0.0
-        unproven = 0
-        called = False
+        default_day = datetime.fromisoformat(timestamp).astimezone(OPENAI_DAY_ZONE)
+        totals = {}
         for attempt in attempts:
             if not attempt["called"] or attempt.get("provider") != "openai":
                 continue
-            called = True
+            day = attempt.get("openai_day") or default_day.date().isoformat()
+            cost, unproven = totals.get(day, (0.0, 0))
             value = attempt["cost_usd"]
             if value is None or value == 0:
                 unproven += 1
-                historical = attempt.get("list_price_cost_usd")
-                value = (
-                    historical
-                    if historical is not None
-                    else attempt.get("cost_upper_bound_usd")
-                )
-                if value is None and attempt.get("http_status") in (
-                    400,
-                    401,
-                    403,
-                    404,
-                    429,
-                ):
-                    value = 0.0
+                if value is None or not attempt.get("openai_day"):
+                    value = attempt.get("cost_upper_bound_usd")
+                    if value is None and not attempt.get("openai_day"):
+                        value = attempt.get("list_price_cost_usd")
+                        if value is None and attempt.get("http_status") in (
+                            400,
+                            401,
+                            403,
+                            404,
+                            429,
+                        ):
+                            value = 0.0
             elif type(value) in (int, float) and f"{value:.4f}" == "0.0000":
                 unproven += 1
             if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                 cost = math.inf
             else:
                 cost += value
-        if not called:
-            return
-        day = (
-            datetime.fromisoformat(timestamp)
-            .astimezone(OPENAI_DAY_ZONE)
-            .date()
-            .isoformat()
-        )
-        self.db.execute(
-            "INSERT INTO openai_trace_spend VALUES (?, ?, ?, ?)",
-            (day, trace_id, cost, unproven),
-        )
-        self.db.execute(
-            """INSERT INTO openai_daily VALUES (?, ?, ?)
-            ON CONFLICT(day) DO UPDATE SET cost = cost + excluded.cost,
-                unproven = unproven + excluded.unproven""",
-            (day, cost, unproven),
-        )
+            totals[day] = cost, unproven
+        for day, (cost, unproven) in totals.items():
+            self.db.execute(
+                "INSERT INTO openai_trace_spend VALUES (?, ?, ?, ?)",
+                (day, trace_id, cost, unproven),
+            )
+            self.db.execute(
+                """INSERT INTO openai_daily VALUES (?, ?, ?)
+                ON CONFLICT(day) DO UPDATE SET cost = cost + excluded.cost,
+                    unproven = unproven + excluded.unproven""",
+                (day, cost, unproven),
+            )
+
+    def _openai_day_totals(self, day):
+        return self.db.execute(
+            """SELECT
+                COALESCE((SELECT cost FROM openai_daily WHERE day=:day), 0.0),
+                COALESCE(SUM(cost), 0.0),
+                COALESCE((SELECT unproven FROM openai_daily WHERE day=:day), 0),
+                COALESCE(SUM(attempts), 0)
+            FROM openai_reservations WHERE day=:day""",
+            {"day": day},
+        ).fetchone()
 
     def openai_spend_today(self, *, split=False):
         day = datetime.now(OPENAI_DAY_ZONE).date().isoformat()
-        row = self.db.execute(
-            "SELECT cost, unproven FROM openai_daily WHERE day=?", (day,)
-        ).fetchone()
-        cost, unproven = row if row else (0.0, 0)
+        settled, reserved, unproven, pending = self._openai_day_totals(day)
+        cost = math.fsum((settled, reserved))
         result = {
             "day": day,
             "cost_usd": cost if math.isfinite(cost) else None,
-            "unproven_attempts": unproven,
-            "blocked": cost > OPENAI_DAY_CAP_USD,
+            "cap_usd": OPENAI_DAY_CAP_USD,
+            "reserved_usd": reserved,
+            "unproven_attempts": unproven + pending,
+            "blocked": cost >= OPENAI_DAY_CAP_USD,
         }
         if split and result["blocked"]:
             result["traces"] = [
@@ -257,8 +288,9 @@ class Store:
                     "unproven_attempts": count,
                 }
                 for trace_id, amount, count in self.db.execute(
-                    "SELECT trace_id, cost, unproven FROM openai_trace_spend WHERE day=?",
-                    (day,),
+                    """SELECT trace_id, cost, unproven FROM openai_trace_spend WHERE day=:day
+                    UNION ALL SELECT trace_id, cost, attempts FROM openai_reservations WHERE day=:day""",
+                    {"day": day},
                 )
             ]
         return result

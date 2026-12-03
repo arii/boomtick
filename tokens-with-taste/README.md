@@ -164,6 +164,14 @@ when the cap blocks a paid candidate. Other routes skip paid candidates while
 free models remain eligible. Paid models with unknown prices are skipped when a budget is
 configured. This is a **pre-check**, not a reservation or billing hard cap:
 in-flight requests can cross the threshold, and external usage is not visible.
+OpenAI has a separate hard **$4.00** ceiling per America/Los_Angeles day.
+Before each gateway-routed OpenAI attempt, TwT reserves its worst-case cost
+against that ceiling, including unsettled attempts. Settlement replaces the
+reservation with the reported cost or retains the upper bound if cost is
+unknown. Reservations persist across restarts until the attempt is settled
+or its admission day ends. `GET /v1/spend/openai` reports the cap, committed
+cost, reserved subtotal, and the trace split when blocked. The direct
+OpenAI pilot does not pass through this gateway or use this budget.
 Optional request header `X-Max-Cost-Usd` (finite, nonnegative; otherwise 400)
 is a per-request ceiling. Before each paid attempt the gateway adds that
 attempt's worst case (the `cost_upper_bound_usd` estimate below: one prompt
