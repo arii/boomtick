@@ -436,26 +436,56 @@ function archiveNonIntakeRows() {
     const candidates = values.map((cells, index) => ({cells, number: index + 2})).filter(({cells}) =>
       cells.some(cell => cell !== '') && !hasIntakePrefix(rowData(columns, cells)));
     if (!candidates.length) return 0;
-    const copies = candidates.map(({cells}) => archiveColumns.map(column => {
-      const value = cells[columns.indexOf(column)] ?? '';
-      return typeof value === 'string' && value.startsWith('=') ? "'" + value : value;
-    }));
     const start = archive.getLastRow() + 1;
-    const extra = start + copies.length - 1 - archive.getMaxRows();
-    if (extra > 0) archive.insertRowsAfter(archive.getMaxRows(), extra);
-    const destination = archive.getRange(start, 1, copies.length, archiveColumns.length);
-    destination.setValues(copies);
-    SpreadsheetApp.flush();
-    if (JSON.stringify(destination.getValues()) !== JSON.stringify(candidates.map(({cells}) =>
-      archiveColumns.map(column => cells[columns.indexOf(column)] ?? '')))) {
-      throw new Error('Agent Ledger: archive verification failed; source untouched.');
+    const rowRuns = [];
+    for (const {number} of candidates) {
+      const last = rowRuns[rowRuns.length - 1];
+      if (last && last.source + last.length === number) last.length++;
+      else rowRuns.push({source: number, length: 1});
     }
-    for (const {cells, number} of candidates) {
-      const original = source.getRange(number, 1, 1, columns.length);
-      if (JSON.stringify(original.getValues()[0]) !== JSON.stringify(cells)) {
-        throw new Error('Agent Ledger: source changed during archive at row ' + number + '.');
+    const positions = columns.map(column => archiveColumns.indexOf(column));
+    const columnRuns = [];
+    for (const [index, position] of positions.entries()) {
+      const last = columnRuns[columnRuns.length - 1];
+      if (last && last.target + last.length === position + 1) last.length++;
+      else columnRuns.push({source: index + 1, target: position + 1, length: 1});
+    }
+    const sourceRange = source.getRange(2, 1, values.length, columns.length);
+    const formats = sourceRange.getNumberFormats();
+    const matches = (a, b) => a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
+    archive.insertRowsAfter(start - 1, candidates.length);
+    try {
+      let target = start;
+      for (const run of rowRuns) {
+        for (const span of columnRuns) {
+          const original = source.getRange(run.source, span.source, run.length, span.length);
+          const destination = archive.getRange(target, span.target, run.length, span.length);
+          original.copyTo(destination, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+          original.copyTo(destination, SpreadsheetApp.CopyPasteType.PASTE_VALUES, false);
+        }
+        target += run.length;
       }
-      original.clearContent();
+      SpreadsheetApp.flush();
+      const destination = archive.getRange(start, 1, candidates.length, archiveColumns.length);
+      const copied = destination.getValues();
+      const copiedFormats = destination.getNumberFormats();
+      const current = sourceRange.getValues();
+      const currentFormats = sourceRange.getNumberFormats();
+      for (const [i, {cells, number}] of candidates.entries()) {
+        const row = number - 2;
+        if (cells.some((cell, j) => !matches(cell, current[row][j]) || formats[row][j] !== currentFormats[row][j])) {
+          throw new Error('Agent Ledger: source changed during archive at row ' + number + '.');
+        }
+        if (cells.some((cell, j) => !matches(cell, copied[i][positions[j]]) || formats[row][j] !== copiedFormats[i][positions[j]])) {
+          throw new Error('Agent Ledger: archive verification failed at source row ' + number + '; source untouched.');
+        }
+      }
+    } catch (error) {
+      archive.deleteRows(start, candidates.length);
+      throw error;
+    }
+    for (const run of rowRuns) {
+      source.getRange(run.source, 1, run.length, columns.length).clearContent();
     }
     return candidates.length;
   });

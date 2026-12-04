@@ -145,8 +145,9 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
   const issueUrl = 'https://github.com/arii/remote-server/issues/1';
   const complete = (title: string) => row.note.replace('Check queue', title);
 
-  function setup(overrides = {}, lockFree = true) {
+  function setup(overrides = {}, lockFree = true, corruptArchive: 'value' | 'format' | null = null) {
     function tab(name: string, grid: string[][]) {
+      const formats: string[][] = [];
       const sheet = {
         getName: () => name,
         getFormUrl: () => name === 'Form Responses 1' ? 'https://example.com/form' : null,
@@ -154,19 +155,38 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
         getLastRow: () => grid.length,
         getMaxColumns: () => 26,
         getMaxRows: () => 1000,
+        insertRowsAfter: (row: number, count: number) => {
+          grid.splice(row, 0, ...Array.from({ length: count }, () => []));
+          formats.splice(row, 0, ...Array.from({ length: count }, () => []));
+        },
+        deleteRows: (row: number, count: number) => {
+          grid.splice(row - 1, count);
+          formats.splice(row - 1, count);
+        },
         getRange: (r: number, c: number, nr = 1, nc = 1) => {
-          const setValues = (values: string[][]) => {
+          const read = (cells: string[][], empty: string) => Array.from({ length: nr }, (_, i) =>
+            Array.from({ length: nc }, (_, j) => cells[r - 1 + i]?.[c - 1 + j] ?? empty));
+          const write = (cells: string[][], values: string[][]) => {
             values.forEach((line, i) => {
-              grid[r - 1 + i] ??= [];
-              line.forEach((value, j) => { grid[r - 1 + i][c - 1 + j] = value; });
+              cells[r - 1 + i] ??= [];
+              line.forEach((value, j) => { cells[r - 1 + i][c - 1 + j] = value; });
             });
           };
           return {
             getSheet: () => sheet,
-            getValues: () => Array.from({ length: nr }, (_, i) =>
-              Array.from({ length: nc }, (_, j) => grid[r - 1 + i]?.[c - 1 + j] ?? '')),
-            setValues,
-            clearContent: () => setValues([Array<string>(nc).fill('')]),
+            getValues: () => read(grid, ''),
+            getNumberFormats: () => read(formats, 'General'),
+            setValues: (values: string[][]) => write(grid, values),
+            setNumberFormats: (values: string[][]) => write(formats, values),
+            copyTo(destination: { setValues: (values: string[][]) => void; setNumberFormats: (values: string[][]) => void }, type: string) {
+              const isFormat = type === 'PASTE_FORMAT';
+              const values = isFormat ? read(formats, 'General') : read(grid, '');
+              if (corruptArchive === (isFormat ? 'format' : 'value')) values[0][0] = 'corrupt';
+              if (isFormat) destination.setNumberFormats(values);
+              else if (type === 'PASTE_VALUES') destination.setValues(values);
+              else throw new Error('Unexpected paste mode: ' + type);
+            },
+            clearContent: () => write(grid, Array.from({ length: nr }, () => Array<string>(nc).fill(''))),
           };
         },
       };
@@ -193,7 +213,7 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
         getProperties: () => ({ ...props, ...overrides }),
       }) },
       LockService: { getScriptLock: () => ({ tryLock: () => lockFree, releaseLock }) },
-      SpreadsheetApp: { flush: () => undefined, getActiveSpreadsheet: () => ({
+      SpreadsheetApp: { CopyPasteType: { PASTE_FORMAT: 'PASTE_FORMAT', PASTE_VALUES: 'PASTE_VALUES' }, flush: () => undefined, getActiveSpreadsheet: () => ({
         getSheetByName: (name: string) => sheets.get(name),
         insertSheet: (name: string) => {
           const created = tab(name, bookkeeping);
@@ -214,7 +234,7 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     };
     const cells = (number: number) => Object.fromEntries(grid[0].map((name, i) => [name, grid[number - 1][i]]));
     const issues = () => request.mock.calls.filter(([path]) => path.endsWith('/issues'));
-    return { ...api, grid, archive, bookkeeping, stored, request, releaseLock, append, submit, cells, issues };
+    return { ...api, grid, archive, sheet, archiveSheet: sheets.get('Archive')!, bookkeeping, stored, request, releaseLock, append, submit, cells, issues };
   }
 
   it('files Form and direct intakes with the expected issue body and no dispatch label', () => {
@@ -267,6 +287,30 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     expect(h.issues()).toHaveLength(0);
     expect(h.cells(2)['Filing outcome']).toBe(issueUrl);
     expect(h.cells(3).status ?? '').toBe('');
+  });
+
+  it('keeps date-like text and source number formats in a reordered archive', () => {
+    const h = setup();
+    [h.archive[0][0], h.archive[0][3]] = [h.archive[0][3], h.archive[0][0]];
+    h.append('agent report');
+    h.grid[1][0] = '11/20/2026 7:33:00';
+    h.sheet.getRange(2, 1).setNumberFormats([['@']]);
+    h.sheet.getRange(2, 4).setNumberFormats([['0.00']]);
+    expect(h.archiveNonIntakeRows()).toBe(1);
+    expect(h.archive[1][3]).toBe('11/20/2026 7:33:00');
+    expect(h.archiveSheet.getRange(2, 1, 1, 4).getNumberFormats()).toEqual([['0.00', 'General', 'General', '@']]);
+  });
+
+  it.each(['value', 'format'] as const)('rolls back every appended row when a copied %s fails verification', field => {
+    const h = setup({}, true, field);
+    h.archive.push(['existing archive row']);
+    h.append('agent report');
+    h.append(row.note);
+    h.append('second report');
+    const original = structuredClone(h.grid);
+    expect(() => h.archiveNonIntakeRows()).toThrow('archive verification failed at source row 2');
+    expect(h.archive.slice(1)).toEqual([['existing archive row']]);
+    expect(h.grid).toEqual(original);
   });
 
   it('leaves a timestamped failure, continues to other intakes and retries a definite rejection', () => {
