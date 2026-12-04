@@ -24,7 +24,6 @@ const screenshotPath = `${config.outputDir}/results/${routeName}-${viewport.name
 const browser = await chromium.launch({ headless: true }).catch((error) => {
   throw new Error(`Could not start browser for UX audit: ${error}`);
 });
-let result: Record<string, unknown> = {};
 try {
   const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height } });
   const response = await page.goto(`${baseUrl}${route}`, {
@@ -34,7 +33,7 @@ try {
   if (!response || response.status() >= 400) {
     throw new Error(`UX audit server returned ${response?.status() ?? "no response"} at ${baseUrl}${route}`);
   }
-  const checks = await page.evaluate(() => {
+  const checks = flags.has("--screenshots-only") ? undefined : await page.evaluate(() => {
     const overflow = document.documentElement.scrollWidth > window.innerWidth
       ? [{ scrollWidth: document.documentElement.scrollWidth, viewportWidth: window.innerWidth }]
       : [];
@@ -52,17 +51,18 @@ try {
   });
   await mkdir(`${config.outputDir}/results`, { recursive: true });
   await page.screenshot({ path: screenshotPath, fullPage: false });
-  result = { route, viewport: viewport.name, screenshot: screenshotPath, ...checks };
-  await writeFile(resultPath, `${JSON.stringify(result, null, 2)}\n`, "utf8");
+  if (checks) {
+    const result = { route, viewport: viewport.name, screenshot: screenshotPath, ...checks };
+    await writeFile(resultPath, `${JSON.stringify(result, null, 2)}\n`, "utf8");
+    const failures = [
+      !flags.has("--images-only") && !flags.has("--overflow-only") && !flags.has("--contrast-only") && checks.tapTargets.length > 0,
+      flags.has("--overflow-only") && checks.overflow.length > 0,
+      !flags.has("--images-only") && !flags.has("--overflow-only") && !flags.has("--contrast-only") && checks.overflow.length > 0,
+    ].some(Boolean);
+    if (failures) {
+      process.exitCode = 1;
+    }
+  }
 } finally {
   await browser.close();
-}
-
-const failures = [
-  !flags.has("--images-only") && !flags.has("--overflow-only") && !flags.has("--contrast-only") && result.tapTargets && (result.tapTargets as unknown[]).length > 0,
-  flags.has("--overflow-only") && (result.overflow as unknown[]).length > 0,
-  !flags.has("--images-only") && !flags.has("--overflow-only") && !flags.has("--contrast-only") && (result.overflow as unknown[]).length > 0,
-].some(Boolean);
-if (failures) {
-  process.exitCode = 1;
 }
