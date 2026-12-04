@@ -179,6 +179,7 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
           return {
             getSheet: () => sheet,
             getValues: () => read(grid, ''),
+            getFormulas: () => read([], ''),
             getNumberFormats: () => read(formats, 'General'),
             setValues: (values: string[][]) => {
               writeValues(name, r, c);
@@ -211,7 +212,7 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
       return path.endsWith('/issues') ? { html_url: issueUrl } : {};
     });
     const releaseLock = vi.fn();
-    const api = runInNewContext(source + '\ninstallationToken = mintToken; github = request; ({ onFormSubmit, scanPendingRows, archiveNonIntakeRows, setupBookkeeping });', {
+    const api = runInNewContext(source + '\ninstallationToken = mintToken; github = request; ({ onFormSubmit, scanPendingRows, archiveNonIntakeRows, archiveProcessedIntakeRows, setupBookkeeping });', {
       ...context,
       mintToken,
       request,
@@ -234,6 +235,7 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
       onFormSubmit: (event: object) => void;
       scanPendingRows: () => void;
       archiveNonIntakeRows: () => number;
+      archiveProcessedIntakeRows: () => number;
       setupBookkeeping: () => void;
     };
     const append = (note: string, status = 'Act', link = '') => grid.push(['2026-12-03', '', row.source, note, status, link]);
@@ -291,7 +293,7 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     expect(h.stored.size).toBe(0);
   });
 
-  it('creates bookkeeping and archives only non-intake rows, recovering a legacy Done receipt after the clear', () => {
+  it('creates bookkeeping and archives only non-intake rows, recovering a legacy Done receipt after row deletion', () => {
     const h = setup();
     h.setupBookkeeping();
     expect(h.bookkeeping).toEqual([headers]);
@@ -308,7 +310,37 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     h.scanPendingRows();
     expect(h.issues()).toHaveLength(0);
     expect(h.cells(2)['Filing outcome']).toBe(issueUrl);
-    expect(h.cells(3).status ?? '').toBe('');
+    expect(h.grid).toHaveLength(2);
+  });
+
+  it('drains receipt-bearing and rejected rows, removes gaps, and dedupes from Archive alone', () => {
+    const h = setup();
+    h.append(row.note);
+    h.grid.push([]);
+    h.append(row.note.replace('No new panels.', ''));
+    h.append(complete('Ineligible'), 'Needs Okay');
+    h.append(complete('Historical done'), 'Done');
+    h.scanPendingRows();
+    const expected = h.grid.slice(1).filter(cells => cells.length);
+    expect(h.archiveProcessedIntakeRows()).toBe(4);
+    expect(h.grid).toHaveLength(1);
+    expect(h.archive.slice(1)).toEqual(expected.map(cells => h.archive[0].map((_, i) => cells[i] ?? '')));
+    h.request.mockClear();
+    h.append(row.note);
+    h.scanPendingRows();
+    expect(h.cells(2)).toMatchObject({ status: 'DUPLICATE', 'Filing outcome': issueUrl });
+    expect(h.request).not.toHaveBeenCalled();
+  });
+
+  it('does not drain when an unprocessed or retryable intake remains', () => {
+    const h = setup();
+    h.append(row.note);
+    h.scanPendingRows();
+    h.append(complete('Unprocessed'));
+    const before = structuredClone(h.grid);
+    expect(() => h.archiveProcessedIntakeRows()).toThrow('scan or resolve unprocessed rows before draining: 3');
+    expect(h.grid).toEqual(before);
+    expect(h.archive).toHaveLength(1);
   });
 
   it('keeps date-like text and source number formats in a reordered archive', () => {

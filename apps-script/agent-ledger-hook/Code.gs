@@ -217,6 +217,25 @@ function hasCurrentReceipt(columns, cells, row) {
     cells[columns.indexOf('intake_id')] === intakeId(record.title, record.repo);
 }
 
+function validateIntake(row, props) {
+  const keys = {intake_id: '', dedupe_hash: '', missing_fields: '', status: 'FAILED'};
+  if (!eligible(row, props)) {
+    return {keys, reason: 'Intake must be Act, use an allowlisted source and repo, and have a valid Link and [issue] title.'};
+  }
+  Object.assign(keys, intakeKeys(row));
+  if (!keys.missing_fields) return {keys};
+  keys.status = 'NEEDS_INFO';
+  const missing = keys.missing_fields.split(',').map(name => FIELD_LABELS[name]).join(', ');
+  return {keys, reason: 'Missing required task field: ' + missing + '.'};
+}
+
+function hasStampedRejection(columns, cells, row, keys, reason) {
+  const prefix = 'FAILED: ' + reason + ' @ ';
+  return row.outcome.startsWith(prefix) &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(row.outcome.slice(prefix.length)) &&
+    Object.entries(keys).every(([name, value]) => (cells[columns.indexOf(name)] ?? '') === value);
+}
+
 function isIssueUrl(value) {
   return /^https:\/\/github\.com\/arii\/[a-z0-9_.-]+\/issues\/\d+$/i.test(value);
 }
@@ -301,24 +320,11 @@ function scanPendingRows() {
     const failures = [];
     for (const {row, cells, number} of pending) {
       if (Date.now() >= deadline) throw new Error('Agent Ledger: scan time limit reached; the next run will resume by receipt.');
-      const keys = {intake_id: '', dedupe_hash: '', missing_fields: '', status: 'FAILED'};
-      let reason;
-      if (eligible(row, props)) {
-        Object.assign(keys, intakeKeys(row));
-        if (keys.missing_fields) {
-          keys.status = 'NEEDS_INFO';
-          reason = 'Missing required task field: ' + keys.missing_fields.split(',').map(name => FIELD_LABELS[name]).join(', ') + '.';
-        }
-      } else {
-        reason = 'Intake must be Act, use an allowlisted source and repo, and have a valid Link and [issue] title.';
-      }
+      const {keys, reason} = validateIntake(row, props);
       let outcome;
       if (reason) {
-        const prefix = 'FAILED: ' + reason + ' @ ';
-        if (row.outcome.startsWith(prefix) &&
-            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(row.outcome.slice(prefix.length)) &&
-            Object.entries(keys).every(([name, value]) => (cells[columns.indexOf(name)] ?? '') === value)) continue;
-        outcome = prefix + new Date().toISOString();
+        if (hasStampedRejection(columns, cells, row, keys, reason)) continue;
+        outcome = 'FAILED: ' + reason + ' @ ' + new Date().toISOString();
       } else {
         try {
           outcome = intake(row, number, keys, receipts, store, props, repositories, deadline);
@@ -453,10 +459,48 @@ function setupBookkeeping() {
 }
 
 function archiveNonIntakeRows() {
+  return archiveResponseRows(false);
+}
+
+function archiveProcessedIntakeRows() {
+  return archiveResponseRows(true);
+}
+
+function archiveResponseRows(drain) {
   return withLedgerLock(() => {
     const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
     const source = responseSheet(spreadsheet);
     const {columns, values} = readRows(source, BOOKKEEPING_HEADERS);
+    if (!values.length) return 0;
+    const props = drain ? PropertiesService.getScriptProperties().getProperties() : {};
+    if (drain) requireAllowlists(props);
+    const sourceRange = source.getRange(2, 1, values.length, columns.length);
+    const formulas = sourceRange.getFormulas();
+    const candidates = [];
+    const pending = [];
+    for (const [index, cells] of values.entries()) {
+      if (!cells.some(cell => cell !== '') && !formulas[index].some(Boolean)) continue;
+      const number = index + 2;
+      const row = rowData(columns, cells);
+      if (hasIntakePrefix(row)) {
+        if (!drain) continue;
+        if (row.status !== 'Done' && !hasCurrentReceipt(columns, cells, row)) {
+          const {keys, reason} = validateIntake(row, props);
+          const record = taskRecord(row.note);
+          const marker = 'pending:' + intakeId(record.title, record.repo);
+          if (props[marker] || !reason || !hasStampedRejection(columns, cells, row, keys, reason)) {
+            pending.push(number);
+            continue;
+          }
+        }
+      }
+      if (formulas[index].some(Boolean)) {
+        throw new Error('Agent Ledger: archive cannot delete source row ' + number + ' containing formulas.');
+      }
+      candidates.push({cells, number});
+    }
+    if (pending.length) throw new Error('Agent Ledger: scan or resolve unprocessed rows before draining: ' + pending.join(', '));
+    if (!candidates.length) return 0;
     const archive = spreadsheet.getSheetByName(ARCHIVE_TAB) || spreadsheet.insertSheet(ARCHIVE_TAB);
     if (!archive.getLastRow()) archive.getRange(1, 1, 1, columns.length).setValues([columns]);
     const archiveColumns = readRows(archive, BOOKKEEPING_HEADERS).columns;
@@ -464,9 +508,6 @@ function archiveNonIntakeRows() {
       throw new Error('Agent Ledger: archive requires unique, nonblank source headers.');
     }
     addColumns(archive, archiveColumns, columns);
-    const candidates = values.map((cells, index) => ({cells, number: index + 2})).filter(({cells}) =>
-      cells.some(cell => cell !== '') && !hasIntakePrefix(rowData(columns, cells)));
-    if (!candidates.length) return 0;
     const start = archive.getLastRow() + 1;
     const rowRuns = [];
     for (const {number} of candidates) {
@@ -481,7 +522,6 @@ function archiveNonIntakeRows() {
       if (last && last.target + last.length === position + 1) last.length++;
       else columnRuns.push({source: index + 1, target: position + 1, length: 1});
     }
-    const sourceRange = source.getRange(2, 1, values.length, columns.length);
     const formats = sourceRange.getNumberFormats();
     const matches = (a, b) => a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
     archive.insertRowsAfter(start - 1, candidates.length);
@@ -502,11 +542,18 @@ function archiveNonIntakeRows() {
       const copiedFormats = destination.getNumberFormats();
       const current = sourceRange.getValues();
       const currentFormats = sourceRange.getNumberFormats();
+      const currentFormulas = sourceRange.getFormulas();
+      if (source.getLastRow() !== values.length + 1 || source.getLastColumn() !== columns.length) {
+        throw new Error('Agent Ledger: source dimensions changed during archive.');
+      }
+      for (const [i, cells] of values.entries()) {
+        if (cells.some((cell, j) => !matches(cell, current[i][j]) ||
+            formats[i][j] !== currentFormats[i][j] || formulas[i][j] !== currentFormulas[i][j])) {
+          throw new Error('Agent Ledger: source changed during archive at row ' + (i + 2) + '.');
+        }
+      }
       for (const [i, {cells, number}] of candidates.entries()) {
         const row = number - 2;
-        if (cells.some((cell, j) => !matches(cell, current[row][j]) || formats[row][j] !== currentFormats[row][j])) {
-          throw new Error('Agent Ledger: source changed during archive at row ' + number + '.');
-        }
         if (cells.some((cell, j) => !matches(cell, copied[i][positions[j]]) || formats[row][j] !== copiedFormats[i][positions[j]])) {
           throw new Error('Agent Ledger: archive verification failed at source row ' + number + '; source untouched.');
         }
@@ -515,8 +562,10 @@ function archiveNonIntakeRows() {
       archive.deleteRows(start, candidates.length);
       throw error;
     }
-    for (const run of rowRuns) {
-      source.getRange(run.source, 1, run.length, columns.length).clearContent();
+    if (drain) {
+      source.deleteRows(2, values.length);
+    } else {
+      for (const run of rowRuns.reverse()) source.deleteRows(run.source, run.length);
     }
     return candidates.length;
   });
