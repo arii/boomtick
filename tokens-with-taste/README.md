@@ -192,6 +192,16 @@ heuristic estimate, not certified provider billing: it assumes the provider
 bills at catalog prices and honors `max_tokens`. `/v1/models`
 lists `request_cost_ceiling` in `features` so clients can check support first.
 
+Requests with `X-Session-Id` share a persistent **$1.00** cap per session.
+Set `TWT_SESSION_CAP_USD` to change the cap. Before dispatch, TwT atomically
+reserves the estimated worst-case cost against settled and reserved session
+spend, in addition to any request ceiling and the independent OpenAI daily cap.
+Unsettled reservations survive a restart; settlement uses reported cost or
+retains the upper bound if cost is unknown. Once the cap is exhausted, even
+free requests for that session return HTTP 402 (`session_cap_reached`).
+Clients must reuse the same session ID across calls and resumes; the cap
+does not cover requests without that ID or usage outside the gateway.
+
 Use `model: route:strong` for coding. TwT considers tool-capable catalog models
 across providers, excluding lite, nano, micro, guard and safeguard variants,
 Gemma and Granite families, and models with insufficient context. Verified

@@ -15,6 +15,77 @@ BOUND = 1.224
 BODY = {**REQUEST, "max_tokens": 100}
 
 
+def test_session_cap_counts_settled_and_reserved_spend_after_reopen(store, monkeypatch):
+    session = "arii/boomtick#123"
+    store.save_trace(
+        {
+            "trace_id": str(uuid.uuid4()),
+            "session_id": session,
+            "timestamp": now(),
+            "attempts": [{"provider": "groq", "called": True, "cost_usd": 0.75}],
+        }
+    )
+    pending = str(uuid.uuid4())
+    assert store.reserve_trace(pending)
+    assert store.reserve_attempt(
+        pending, 0.25, session=session, session_cap=1.0, openai=False
+    ) == (None, None)
+    reopened = Store(store.path)
+
+    async def scenario():
+        async with httpx.AsyncClient() as upstream:
+            app = create_app(reopened, upstream, configuration=[])
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app), base_url="http://test"
+            ) as api:
+                blocked = await api.post(
+                    "/v1/chat/completions", json=BODY, headers={"X-Session-Id": session}
+                )
+                assert blocked.status_code == 402
+                assert blocked.json()["error"]["type"] == "session_cap_reached"
+                assert blocked.headers["X-Cost-Usd"] == "0"
+                assert reopened.reserve_attempt(
+                    str(uuid.uuid4()),
+                    0.01,
+                    session=session,
+                    session_cap=1.0,
+                    openai=False,
+                ) == ("session", None)
+                store.save_trace(
+                    {
+                        "trace_id": pending,
+                        "session_id": session,
+                        "timestamp": now(),
+                        "attempts": [
+                            {"provider": "groq", "called": True, "cost_usd": 0.0}
+                        ],
+                    }
+                )
+                assert reopened.session_spend(session) == 0.75
+                monkeypatch.setenv("TWT_SESSION_CAP_USD", "0.75")
+                capped_app = create_app(reopened, upstream, configuration=[])
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(capped_app), base_url="http://test"
+                ) as capped:
+                    blocked = await capped.post(
+                        "/v1/chat/completions",
+                        json=BODY,
+                        headers={"X-Session-Id": session},
+                    )
+                    assert blocked.status_code == 402
+                    separate = await capped.post(
+                        "/v1/chat/completions",
+                        json=BODY,
+                        headers={"X-Session-Id": "other"},
+                    )
+                    assert separate.json()["error"]["type"] == "no_provider_available"
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        reopened.close()
+
+
 def run(store, config, handler, max_cost, body=BODY):
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
