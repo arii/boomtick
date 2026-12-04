@@ -111,6 +111,8 @@ Config path: `~/.cursor/mcp.json` or `.cursor/mcp.json`
 
 ## Working rules (keep slop out)
 
+- For an explicitly approved implementation issue, use the [issue-coder skill](.agents/skills/issue-coder/SKILL.md) for scoped worktree, verification and PR handoff.
+
 - Search for an existing helper before writing one. Duplicates cost us later.
 - Edit before you add. A new file needs a one-line reason in the PR.
 - No new dependency without saying what it replaces or enables.
