@@ -59,8 +59,12 @@ def dry(argv):
 
 
 def test_new_with_link_mints_unique_key_and_preserves_url():
-    first = dry(["new", "--source", "t", "--note", "task one", "--link", URL])
-    second = dry(["new", "--source", "t", "--note", "task two", "--link", URL])
+    first = dry(
+        ["new", "--source", "t", "--note", "[issue] boomtick: task one", "--link", URL]
+    )
+    second = dry(
+        ["new", "--source", "t", "--note", "[issue] boomtick: task two", "--link", URL]
+    )
     assert first["key"].startswith("task-")
     assert second["key"].startswith("task-")
     # the whole point: distinct tasks about the same URL get distinct keys
@@ -72,15 +76,25 @@ def test_new_with_link_mints_unique_key_and_preserves_url():
 
 
 def test_new_without_link_keeps_note_unchanged():
-    res = dry(["new", "--source", "t", "--note", "plain task"])
+    res = dry(["new", "--source", "t", "--note", "[issue] boomtick: plain task"])
     assert res["key"].startswith("task-")
-    assert res["fields"]["entry.526880121"] == "plain task"
+    assert res["fields"]["entry.526880121"] == "[issue] boomtick: plain task"
     assert res["fields"]["entry.1391612799"] == res["key"]
     assert "link" not in res
 
 
 def test_post_with_url_link_keeps_legacy_key_but_warns():
-    res = dry(["post", "--source", "t", "--note", "about that PR", "--link", URL])
+    res = dry(
+        [
+            "post",
+            "--source",
+            "t",
+            "--note",
+            "[issue] boomtick: about that PR",
+            "--link",
+            URL,
+        ]
+    )
     # legacy identity preserved: the URL is still the key
     assert res["fields"]["entry.1391612799"] == URL
     assert "merges under latest-per-key folding" in res["warning"]
@@ -88,14 +102,17 @@ def test_post_with_url_link_keeps_legacy_key_but_warns():
 
 
 def test_post_without_link_does_not_warn():
-    res = dry(["post", "--source", "t", "--note", "no link"])
+    res = dry(["post", "--source", "t", "--note", "[issue] boomtick: no link"])
     assert "warning" not in res
     assert res["fields"]["entry.1391612799"] == ""
 
 
-def test_update_and_claim_post_under_the_given_key():
-    res = dry(
+def test_update_and_claim_post_to_bookkeeping_under_the_given_key():
+    rc, res = run_cli_process(
         [
+            "--sheet-id",
+            "SHEET123",
+            "--dry-run",
             "update",
             "--source",
             "t",
@@ -107,12 +124,27 @@ def test_update_and_claim_post_under_the_given_key():
             "Done",
         ]
     )
-    assert res["fields"]["entry.1391612799"] == URL
+    assert rc == 0
+    assert "%27Bookkeeping%27" in res["url"]
+    assert res["values"]["link"] == URL
     assert res["key"] == URL
-    res = dry(["claim", "--source", "t", "--key", "task-abc123def456"])
-    assert res["fields"]["entry.1391612799"] == "task-abc123def456"
-    assert res["fields"]["entry.910915240"] == "Act"
-    assert res["fields"]["entry.526880121"] == "claimed by t"
+    rc, res = run_cli_process(
+        [
+            "--sheet-id",
+            "SHEET123",
+            "--dry-run",
+            "claim",
+            "--source",
+            "t",
+            "--key",
+            "task-abc123def456",
+        ]
+    )
+    assert rc == 0
+    assert "%27Bookkeeping%27" in res["url"]
+    assert res["values"]["link"] == "task-abc123def456"
+    assert res["values"]["status"] == "Act"
+    assert res["values"]["note"] == "claimed by t"
     assert res["key"] == "task-abc123def456"
 
 
@@ -133,7 +165,7 @@ def test_viewform_share_link_converted_to_formresponse(monkeypatch):
             "--source",
             "t",
             "--note",
-            "n",
+            "[issue] boomtick: n",
         ]
     )
     assert rc == 0
@@ -152,7 +184,7 @@ def test_sheet_append_request_targets_sheets_api():
     )
     assert req.get_method() == "POST"
     assert req.full_url.startswith(
-        "https://sheets.googleapis.com/v4/spreadsheets/SHEET123/values/A1:append"
+        "https://sheets.googleapis.com/v4/spreadsheets/SHEET123/values/%27Form%20Responses%201%27%21A1:append"
     )
     assert "valueInputOption=RAW" in req.full_url
     assert "insertDataOption=INSERT_ROWS" in req.full_url
@@ -274,6 +306,8 @@ def test_read_prints_store_snapshot(tmp_path):
 
 
 def test_no_form_url_and_no_sheet_id_errors():
-    rc, res = run_cli_process(["post", "--source", "t", "--note", "n"])
+    rc, res = run_cli_process(
+        ["post", "--source", "t", "--note", "[issue] boomtick: n"]
+    )
     assert rc == 1
     assert "form URL or sheet ID required" in res["error"]

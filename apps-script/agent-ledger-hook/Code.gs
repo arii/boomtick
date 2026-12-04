@@ -2,7 +2,6 @@ const OWNER = 'arii';
 const FIELDS = ['Agent / Source', 'Item / Note', 'Status', 'Link'];
 const LABELS = {'ledger-intake': '0e8a16', insight: '5319e7'};
 // One submission at a time: the check-and-create below runs under the script lock.
-// A submission that can't get the lock in time is not filed and gets one Later reply.
 const LOCK_WAIT_MS = 30000;
 // Accept an optional owner prefix ("arii/remote-server: ...") as well as the
 // bare repo form ("remote-server: ..."). A present owner must equal OWNER so a
@@ -11,13 +10,16 @@ const LOCK_WAIT_MS = 30000;
 const ISSUE_PREFIX = /^\[issue\][ \t]+(?:([a-z0-9][a-z0-9_.-]*)\/)?([a-z0-9][a-z0-9_.-]*):[ \t]+([^\r\n]+)/;
 const HTTPS_LINK = /^https:\/\/(?:\[[\da-f:.]+\]|[^\s/?#:@\\"<>`]+)(?::\d+)?(?:[/?#][^\s\\"<>`]*)?$/i;
 const TASK_KEY = /^task-[a-z0-9-]+$/i;
-const SCAN_WATERMARK = 'LAST_SCANNED_ROW';
-const INTAKE_COLUMNS = ['intake_id', 'dedupe_hash', 'missing_fields', 'status'];
+const INTAKE_COLUMNS = ['intake_id', 'dedupe_hash', 'missing_fields', 'status', 'Filing outcome'];
+const RESPONSE_TAB = 'Form Responses 1';
+const BOOKKEEPING_TAB = 'Bookkeeping';
+const ARCHIVE_TAB = 'Archive';
+const BOOKKEEPING_HEADERS = ['Timestamp', 'Email Address', ...FIELDS];
+const RESPONSE_HEADERS = ['Timestamp', ...FIELDS];
 // The one canonical list of required fields, in the order missing_fields reports them.
 // Each maps to the note section it is parsed from, or to the [issue] prefix for title and repo.
 const REQUIRED_FIELDS = ['title', 'repo', 'problem', 'scope', 'done_when'];
 const FIELD_LABELS = {title: 'title', repo: 'repo', problem: 'Problem', scope: 'Out of scope', done_when: 'Done when'};
-const HASH_MARKER = 'hash:';
 // Python str.isspace() set, used for strip() and re \s in ledger_intake.normalize().
 const PY_SPACE = '\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
 const PY_SPACE_EDGES = new RegExp('^[' + PY_SPACE + ']+|[' + PY_SPACE + ']+$', 'g');
@@ -54,8 +56,6 @@ function allowlist(value) {
   return (value || '').split(',').map(item => item.trim()).filter(Boolean);
 }
 
-// With either allowlist empty every row is ineligible, and the scan would stamp them SKIPPED for good.
-// Abort before any write instead.
 function requireAllowlists(props) {
   if (!allowlist(props.ALLOWED_SOURCES).length || !allowlist(props.ALLOWED_REPOS).length) {
     throw new Error('Set ALLOWED_SOURCES and ALLOWED_REPOS in Script Properties before filing.');
@@ -157,216 +157,277 @@ function intakeId(title, repo) {
   return 'ledger-intake-' + dedupeHash(title, repo).slice(0, 24);
 }
 
-function intakeKeys(row, store) {
+function intakeKeys(row) {
   const record = taskRecord(row.note);
   const {title, repo: fullRepo} = record;
   const hash = dedupeHash(title, fullRepo);
   const missing = missingFields(record);
-  // Submit never writes READY or DISPATCHED: only Ariel marks work ready and the queue dispatches.
-  const status = store.getProperty(HASH_MARKER + hash) ? 'DUPLICATE' : missing.length ? 'NEEDS_INFO' : 'NEW';
-  return {intake_id: intakeId(title, fullRepo), dedupe_hash: hash, missing_fields: missing.join(','), status};
+  return {intake_id: intakeId(title, fullRepo), dedupe_hash: hash, missing_fields: missing.join(',')};
 }
 
-// Finds the columns by header name, appending any missing header to the right of the existing ones.
-function writeIntakeColumns(range, keys) {
-  const sheet = range.getSheet();
+function readRows(sheet, required) {
   const width = Math.max(sheet.getLastColumn(), 1);
-  const headers = sheet.getRange(1, 1, 1, width).getValues()[0].map(cell => String(cell).trim());
-  const absent = INTAKE_COLUMNS.filter(name => !headers.includes(name));
-  if (absent.length) {
-    sheet.getRange(1, width + 1, 1, absent.length).setValues([absent]);
-    headers.push(...absent);
+  const [header, ...values] = sheet.getRange(1, 1, Math.max(sheet.getLastRow(), 1), width).getValues();
+  const columns = header.map(cell => String(cell).trim());
+  for (const name of required) {
+    if (columns.filter(column => column === name).length !== 1) {
+      throw new Error('Agent Ledger: expected exactly one ' + name + ' column in ' + sheet.getName() + '.');
+    }
   }
-  const columns = INTAKE_COLUMNS.map(name => headers.indexOf(name));
-  const first = Math.min(...columns);
-  const rowNumber = range.getRow();
-  const span = sheet.getRange(rowNumber, first + 1, 1, Math.max(...columns) - first + 1);
-  const values = span.getValues()[0];
-  INTAKE_COLUMNS.forEach((name, i) => { values[columns[i] - first] = keys[name]; });
-  span.setValues([values]);
+  return {columns, values};
+}
+
+function addColumns(sheet, columns, names) {
+  const absent = names.filter(name => !columns.includes(name));
+  if (!absent.length) return;
+  const extra = columns.length + absent.length - sheet.getMaxColumns();
+  if (extra > 0) sheet.insertColumnsAfter(sheet.getMaxColumns(), extra);
+  sheet.getRange(1, columns.length + 1, 1, absent.length).setValues([absent]);
+  columns.push(...absent);
+}
+
+function rowData(columns, values) {
+  const cell = name => String(values[columns.indexOf(name)] || '');
+  const [source, note, status, link] = FIELDS.map(cell);
+  return {source, note, status, link, timestamp: cell('Timestamp'), outcome: cell('Filing outcome')};
+}
+
+function writeIntakeColumns(sheet, number, columns, keys) {
+  const positions = INTAKE_COLUMNS.map(name => [columns.indexOf(name) + 1, keys[name]])
+    .sort(([a], [b]) => a - b);
+  let first, values = [];
+  for (const [position, value] of positions) {
+    if (position !== first + values.length) {
+      if (values.length) sheet.getRange(number, first, 1, values.length).setValues([values]);
+      first = position;
+      values = [];
+    }
+    values.push(value);
+  }
+  sheet.getRange(number, first, 1, values.length).setValues([values]);
+}
+
+function hasIntakePrefix(row) {
+  return /^\[issue\](?:\s|$)/.test(row.note.trim());
+}
+
+function hasCurrentReceipt(columns, cells, row) {
+  const record = taskRecord(row.note);
+  return isIssueUrl(row.outcome) && row.outcome.startsWith('https://github.com/' + record.repo + '/issues/') &&
+    cells[columns.indexOf('intake_id')] === intakeId(record.title, record.repo);
+}
+
+function validateIntake(row, props) {
+  const keys = {intake_id: '', dedupe_hash: '', missing_fields: '', status: 'FAILED'};
+  if (!eligible(row, props)) {
+    return {keys, reason: 'Intake must be Act, use an allowlisted source and repo, and have a valid Link and [issue] title.'};
+  }
+  Object.assign(keys, intakeKeys(row));
+  if (!keys.missing_fields) return {keys};
+  keys.status = 'NEEDS_INFO';
+  const missing = keys.missing_fields.split(',').map(name => FIELD_LABELS[name]).join(', ');
+  return {keys, reason: 'Missing required task field: ' + missing + '.'};
+}
+
+function hasStampedRejection(columns, cells, row, keys, reason) {
+  const prefix = 'FAILED: ' + reason + ' @ ';
+  return row.outcome.startsWith(prefix) &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(row.outcome.slice(prefix.length)) &&
+    Object.entries(keys).every(([name, value]) => (cells[columns.indexOf(name)] ?? '') === value);
+}
+
+function isIssueUrl(value) {
+  return /^https:\/\/github\.com\/arii\/[a-z0-9_.-]+\/issues\/\d+$/i.test(value);
+}
+
+function sheetReceipts(spreadsheet, rows) {
+  const archive = spreadsheet.getSheetByName(ARCHIVE_TAB);
+  const sources = archive && archive.getLastRow() ? [rows, readRows(archive, FIELDS)] : [rows];
+  const receipts = new Map();
+  for (const {columns, values} of sources) {
+    for (const cells of values) {
+      const row = rowData(columns, cells);
+      if (hasIntakePrefix(row) && hasCurrentReceipt(columns, cells, row)) {
+        receipts.set('intake-id: ' + cells[columns.indexOf('intake_id')], row.outcome);
+        receipts.set('ledger-key: ' + dedupKey(row) + ':' + row.outcome.split('/')[4], row.outcome);
+      }
+      const key = /^issue filed for ([a-f0-9]{16})$/.exec(row.note);
+      if (row.status === 'Done' && key && isIssueUrl(row.link)) {
+        receipts.set('ledger-key: ' + key[1] + ':' + row.link.split('/')[4], row.link);
+      }
+    }
+  }
+  return receipts;
+}
+
+function responseSheet(spreadsheet) {
+  const sheet = spreadsheet && spreadsheet.getSheetByName(RESPONSE_TAB);
+  if (!sheet || !sheet.getFormUrl()) throw new Error('Agent Ledger: expected the linked ' + RESPONSE_TAB + ' tab.');
+  return sheet;
 }
 
 function onFormSubmit(e) {
   if (!e || !e.range || !e.namedValues) {
     throw new Error('Install onFormSubmit as a spreadsheet form-submit trigger.');
   }
-  const answer = title => (e.namedValues[title] || [''])[0];
-  const [source, note, status, link] = FIELDS.map(answer);
-  const row = {source, note, status, link, timestamp: answer('Timestamp')};
-  const store = PropertiesService.getScriptProperties();
-  const props = store.getProperties();
-  requireAllowlists(props);
-  if (!eligible(row, props)) {
-    console.info('Agent Ledger: ignored ineligible submission.');
-    return;
-  }
-  if (processRow(row, e.range, store, props) === 'busy') {
-    // Concurrency guard: never file without the lock (that is how duplicates happen),
-    // and never fail silently either. The row stays unprocessed; resubmitting retries it.
-    submitOutcome(e.range, row.source, 'Later', 'Busy: another Ledger submission was being filed. Resubmit to retry.', '');
-    console.info('Agent Ledger: lock busy, submission not filed.');
-  }
+  if (e.range.getSheet().getName() === RESPONSE_TAB) scanPendingRows();
 }
 
-// Files one eligible row: writes the intake columns, creates or dedupes the
-// GitHub issue, and records the dedupe hash once an issue exists.
-// Returns 'busy' when the script lock is held by another run; the caller
-// decides whether to report that (form path) or retry later (scan path).
-function processRow(row, range, store, props) {
+function withLedgerLock(run) {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(LOCK_WAIT_MS)) return 'busy';
+  if (!lock.tryLock(LOCK_WAIT_MS)) throw new Error('Agent Ledger: another run holds the lock; next scan will retry.');
   try {
-    // A form submission and a scan tick can race on the same row; if the
-    // intake columns are already written, the row is already processed.
-    const sheet = range.getSheet();
-    const headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0]
-      .map(cell => String(cell).trim());
-    const intakeColumn = headers.indexOf('intake_id');
-    if (intakeColumn >= 0 && sheet.getRange(range.getRow(), intakeColumn + 1, 1, 1).getValues()[0][0]) return 'done';
-    const keys = intakeKeys(row, store);
-    writeIntakeColumns(range, keys);
-    try {
-      intake(row, range, store, props);
-    } catch (error) {
-      // Clear the intake columns just written so the next scan retries the row instead of skipping it.
-      writeIntakeColumns(range, {intake_id: '', dedupe_hash: '', missing_fields: '', status: ''});
-      throw error;
-    }
-    // Remember the title/repo only once an issue exists, so a failed run is not a duplicate.
-    const issueUrl = store.getProperty('created:' + dedupKey(row));
-    if (keys.status === 'NEW' && issueUrl) store.setProperty(HASH_MARKER + keys.dedupe_hash, issueUrl);
-    return 'done';
+    return run();
   } finally {
-    lock.releaseLock();
+    try {
+      SpreadsheetApp.flush();
+    } finally {
+      lock.releaseLock();
+    }
   }
 }
 
-// Adds the manual scan control to the spreadsheet menu bar.
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Agent Ledger')
     .addItem('Process new rows', 'scanPendingRows')
     .addToUi();
 }
 
-// Catches rows written directly to the response sheet (Sheets API appends and
-// manual edits), which never fire the form-submit trigger. Install as a
-// time-driven trigger (daily) and run on demand from the Agent Ledger menu
-// in the spreadsheet. The watermark starts at the current
-// last row on first run, so historical rows are never scanned; rows the scan
-// cannot file get SKIPPED in the hook-owned status column and are not retried.
 function scanPendingRows() {
-  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  if (!spreadsheet) throw new Error('scanPendingRows must run in the spreadsheet-bound script.');
-  const sheet = spreadsheet.getSheets().find(candidate => candidate.getFormUrl()) || spreadsheet.getSheets()[0];
+  const deadline = Date.now() + 4 * 60 * 1000;
   const store = PropertiesService.getScriptProperties();
-  const props = store.getProperties();
-  requireAllowlists(props);
-  const watermark = Number(store.getProperty(SCAN_WATERMARK) || 0);
-  if (!watermark) {
-    store.setProperty(SCAN_WATERMARK, String(sheet.getLastRow()));
-    console.info('Agent Ledger: scan watermark armed at row ' + sheet.getLastRow() + '.');
-    return;
-  }
-  const headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0]
-    .map(cell => String(cell).trim());
-  const column = name => headers.indexOf(name);
-  const lastRow = sheet.getLastRow();
-  let processedTo = watermark;
-  for (let rowNumber = watermark + 1; rowNumber <= lastRow; rowNumber++) {
-    const values = sheet.getRange(rowNumber, 1, 1, headers.length).getValues()[0];
-    const cell = name => String(values[column(name)] || '');
-    if (cell('intake_id') || cell('status')) {
-      processedTo = rowNumber;
-      continue;
+  withLedgerLock(() => {
+    const props = store.getProperties();
+    requireAllowlists(props);
+    const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = responseSheet(spreadsheet);
+    const rows = readRows(sheet, RESPONSE_HEADERS);
+    const {columns, values} = rows;
+    const receipts = sheetReceipts(spreadsheet, rows);
+    const repositories = new Map();
+    const pending = values.map((cells, index) => ({row: rowData(columns, cells), cells, number: index + 2}))
+      .filter(({row, cells}) => {
+        if (!hasIntakePrefix(row) || ['Done', 'Later'].includes(row.status)) return false;
+        if (!hasCurrentReceipt(columns, cells, row)) return true;
+        const marker = 'pending:' + cells[columns.indexOf('intake_id')];
+        if (props[marker]) store.deleteProperty(marker);
+        return false;
+      });
+    if (!pending.length) return;
+    const lastAttempt = row => row.outcome.startsWith('FAILED: ') ? row.outcome.slice(-24) : '';
+    pending.sort((a, b) => lastAttempt(a.row).localeCompare(lastAttempt(b.row)));
+    addColumns(sheet, columns, INTAKE_COLUMNS);
+    const failures = [];
+    for (const {row, cells, number} of pending) {
+      if (Date.now() >= deadline) throw new Error('Agent Ledger: scan time limit reached; the next run will resume by receipt.');
+      const {keys, reason} = validateIntake(row, props);
+      let outcome;
+      if (reason) {
+        if (hasStampedRejection(columns, cells, row, keys, reason)) continue;
+        outcome = 'FAILED: ' + reason + ' @ ' + new Date().toISOString();
+      } else {
+        try {
+          outcome = intake(row, number, keys, receipts, store, props, repositories, deadline);
+        } catch (error) {
+          outcome = 'FAILED: ' + String(error.message || error).replace(/\s+/g, ' ').slice(0, 300) + ' @ ' + new Date().toISOString();
+          failures.push(number);
+        }
+      }
+      keys['Filing outcome'] = outcome;
+      const current = sheet.getRange(number, 1, 1, cells.length).getValues()[0];
+      if (JSON.stringify(cells) !== JSON.stringify(current)) {
+        failures.push(number);
+        continue;
+      }
+      writeIntakeColumns(sheet, number, columns, keys);
+      if (isIssueUrl(outcome)) {
+        const marker = 'pending:' + keys.intake_id;
+        if (store.getProperty(marker)) {
+          SpreadsheetApp.flush();
+          store.deleteProperty(marker);
+        }
+      }
     }
-    const row = {
-      source: cell('Agent / Source'), note: cell('Item / Note'), status: cell('Status'),
-      link: cell('Link'), timestamp: cell('Timestamp'),
-    };
-    // submitOutcome writes Done and Later as the Status of its own outcome rows; those are results, not intake.
-    if (row.status === 'Done' || row.status === 'Later') {
-      processedTo = rowNumber;
-      continue;
-    }
-    const range = sheet.getRange(rowNumber, 1);
-    if (!eligible(row, props)) {
-      writeIntakeColumns(range, {intake_id: '', dedupe_hash: '', missing_fields: '', status: 'SKIPPED'});
-      processedTo = rowNumber;
-      continue;
-    }
-    if (processRow(row, range, store, props) === 'busy') break;
-    processedTo = rowNumber;
-  }
-  // Outcome rows appended while scanning are skipped by their Done/Later status above,
-  // so they are never stamped SKIPPED and never filed.
-  store.setProperty(SCAN_WATERMARK, String(processedTo));
+    if (failures.length) throw new Error('Agent Ledger: check filing failures or rows changed during the scan: ' + failures.join(', '));
+  });
 }
 
-function intake(row, range, store, props) {
-  const missing = missingFields(taskRecord(row.note));
-  if (missing.length) {
-    const marker = 'later:' + dedupKey({...row, link: ''});
-    if (!store.getProperty(marker)) {
-      submitOutcome(range, row.source, 'Later', 'Missing required task field: ' + missing.map(name => FIELD_LABELS[name]).join(', ') + '.', '');
-      store.setProperty(marker, 'true');
-    }
-    return;
-  }
+function intake(row, number, keys, receipts, store, props, repositories, deadline) {
   const key = dedupKey(row);
-  const marker = 'created:' + key;
-  const issueUrl = store.getProperty(marker);
-  if (issueUrl) {
-    submitDone(range, row.source, key, issueUrl, store);
-    return;
-  }
-  const found = ISSUE_PREFIX.exec(row.note);
-  const repo = found && (!found[1] || found[1] === OWNER) ? found[2] : '';
-  const rawTitle = found ? found[3] : '';
-  if (!repo || !rawTitle.trim()) throw new Error('Agent Ledger: intake note lost its prefix.');
-  const token = installationToken(props, repo);
+  const [,, repo, title] = ISSUE_PREFIX.exec(row.note);
+  const pendingMarker = 'pending:' + keys.intake_id;
+  const prefix = 'https://github.com/' + OWNER + '/' + repo + '/issues/';
+  const idMarker = 'intake-id: ' + keys.intake_id;
+  const keyMarker = 'ledger-key: ' + key;
+  let url = receipts.get(idMarker) || receipts.get(keyMarker + ':' + repo);
   const repoPath = '/repos/' + OWNER + '/' + encodeURIComponent(repo);
-  if (hasLedgerIssue(repo, key, token)) return;
+  if (!url) {
+    if (!repositories.has(repo)) repositories.set(repo, {token: installationToken(props, repo)});
+    const connection = repositories.get(repo);
+    if (!connection.issues) connection.issues = ledgerIssueReceipts(repoPath, connection.token, deadline);
+    url = connection.issues.get(keyMarker) || connection.issues.get(idMarker);
+  }
+  if (url) {
+    receipts.set(idMarker, url);
+    receipts.set(keyMarker + ':' + repo, url);
+    keys.status = 'DUPLICATE';
+    return url;
+  }
+  if (store.getProperty(pendingMarker)) {
+    throw new Error('Prior GitHub create was not confirmed; waiting to recover the issue without re-filing.');
+  }
 
+  const {token} = repositories.get(repo);
   for (const [name, color] of Object.entries(LABELS)) {
     if (github(repoPath + '/labels/' + name, token, undefined, true) === null) {
       github(repoPath + '/labels', token, {name, color});
     }
   }
-  const issue = github(repoPath + '/issues', token, {
-    title: rawTitle.trim(),
-    body: issueBody(row, key, range.getRow()),
-    labels: Object.keys(LABELS),
-  });
-  store.setProperty(marker, issue.html_url);
-  submitDone(range, row.source, key, issue.html_url, store);
-}
-
-function submitDone(range, source, key, issueUrl, store) {
-  const marker = 'done:' + key;
-  if (store.getProperty(marker)) return;
-  submitOutcome(range, source, 'Done', 'issue filed for ' + key, issueUrl);
-  store.setProperty(marker, 'true');
-}
-
-function hasLedgerIssue(repo, key, token) {
-  const marker = 'ledger-key: ' + key;
-  const query = 'repo:' + OWNER + '/' + repo + ' is:issue in:body "' + marker + '"';
-  const path = '/search/issues?q=' + encodeURIComponent(query) + '&per_page=100&page=';
-  let seen = 0;
-  for (let page = 1; page <= 10; page++) {
-    const search = github(path + page, token);
-    if (search.items.some(issue => (issue.body || '').split(/\r?\n/).includes(marker))) return true;
-    if (search.incomplete_results) break;
-    seen += search.items.length;
-    if (seen >= search.total_count) return false;
-    if (search.items.length === 0) break;
+  store.setProperty(pendingMarker, new Date().toISOString());
+  let issue;
+  try {
+    issue = github(repoPath + '/issues', token, {
+      title: title.trim(),
+      body: issueBody(row, key, number, keys.intake_id),
+      labels: Object.keys(LABELS),
+    });
+  } catch (error) {
+    if ([400, 401, 403, 404, 422, 429].includes(error.httpStatus)) store.deleteProperty(pendingMarker);
+    throw error;
   }
-  throw new Error('GitHub issue search did not complete; no issue created.');
+  if (!isIssueUrl(issue.html_url) || !issue.html_url.startsWith(prefix)) {
+    throw new Error('GitHub create returned no valid target issue URL.');
+  }
+  receipts.set(idMarker, issue.html_url);
+  receipts.set(keyMarker + ':' + repo, issue.html_url);
+  keys.status = 'FILED';
+  return issue.html_url;
 }
 
-function issueBody(row, key, rowNumber) {
+function ledgerIssueReceipts(repoPath, token, deadline) {
+  const receipts = new Map();
+  const path = repoPath + '/issues?labels=ledger-intake&state=all&per_page=100&page=';
+  const urlPrefix = 'https://github.com' + repoPath.slice('/repos'.length) + '/issues/';
+  for (let page = 1; ; page++) {
+    if (Date.now() >= deadline) throw new Error('Agent Ledger: issue list exceeded the scan time limit; no issue created.');
+    const issues = github(path + page, token);
+    if (!Array.isArray(issues)) throw new Error('Agent Ledger: GitHub did not return an issue list; no issue created.');
+    for (const issue of issues) {
+      if (issue.pull_request || !isIssueUrl(issue.html_url) || !issue.html_url.startsWith(urlPrefix)) continue;
+      for (const line of (issue.body || '').split(/\r?\n/)) {
+        if (/^(?:ledger-key: [a-f0-9]{16}|intake-id: ledger-intake-[a-f0-9]{24})$/.test(line) && !receipts.has(line)) {
+          receipts.set(line, issue.html_url);
+        }
+      }
+    }
+    if (issues.length < 100) return receipts;
+  }
+}
+
+function issueBody(row, key, rowNumber, id) {
   const quote = [
     'ledger-key: ' + key,
+    'intake-id: ' + id,
     'Timestamp: ' + row.timestamp,
     ...[row.source, row.note, row.status, row.link].map((answer, i) => FIELDS[i] + ': ' + answer),
   ].join('\n');
@@ -385,18 +446,129 @@ function issueBody(row, key, rowNumber) {
   ].join('\n');
 }
 
-function submitOutcome(range, source, status, note, link) {
-  const formUrl = range.getSheet().getFormUrl();
-  if (!formUrl) throw new Error('No linked Form on the Agent Ledger response sheet.');
-  const form = FormApp.openByUrl(formUrl);
-  const items = new Map(form.getItems().map(item => [item.getTitle(), item]));
-  const [sourceItem, noteItem, statusItem, linkItem] = FIELDS.map(title => items.get(title));
-  const response = form.createResponse()
-    .withItemResponse(sourceItem.asTextItem().createResponse(source))
-    .withItemResponse(noteItem.asParagraphTextItem().createResponse(note))
-    .withItemResponse(statusItem.asMultipleChoiceItem().createResponse(status));
-  if (link) response.withItemResponse(linkItem.asTextItem().createResponse(link));
-  response.submit();
+function setupBookkeeping() {
+  return withLedgerLock(() => {
+    const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    responseSheet(spreadsheet);
+    const sheet = spreadsheet.getSheetByName(BOOKKEEPING_TAB) || spreadsheet.insertSheet(BOOKKEEPING_TAB);
+    if (!sheet.getLastRow()) sheet.getRange(1, 1, 1, BOOKKEEPING_HEADERS.length).setValues([BOOKKEEPING_HEADERS]);
+    if (JSON.stringify(readRows(sheet, BOOKKEEPING_HEADERS).columns) !== JSON.stringify(BOOKKEEPING_HEADERS)) {
+      throw new Error('Agent Ledger: unexpected Bookkeeping tab header order.');
+    }
+  });
+}
+
+function archiveNonIntakeRows() {
+  return archiveResponseRows(false);
+}
+
+function archiveProcessedIntakeRows() {
+  return archiveResponseRows(true);
+}
+
+function archiveResponseRows(drain) {
+  return withLedgerLock(() => {
+    const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    const source = responseSheet(spreadsheet);
+    const {columns, values} = readRows(source, BOOKKEEPING_HEADERS);
+    if (!values.length) return 0;
+    const props = drain ? PropertiesService.getScriptProperties().getProperties() : {};
+    if (drain) requireAllowlists(props);
+    const sourceRange = source.getRange(2, 1, values.length, columns.length);
+    const formulas = sourceRange.getFormulas();
+    const candidates = [];
+    const pending = [];
+    for (const [index, cells] of values.entries()) {
+      if (!cells.some(cell => cell !== '') && !formulas[index].some(Boolean)) continue;
+      const number = index + 2;
+      const row = rowData(columns, cells);
+      if (hasIntakePrefix(row)) {
+        if (!drain) continue;
+        if (row.status !== 'Done' && !hasCurrentReceipt(columns, cells, row)) {
+          const {keys, reason} = validateIntake(row, props);
+          const record = taskRecord(row.note);
+          const marker = 'pending:' + intakeId(record.title, record.repo);
+          if (props[marker] || !reason || !hasStampedRejection(columns, cells, row, keys, reason)) {
+            pending.push(number);
+            continue;
+          }
+        }
+      }
+      if (formulas[index].some(Boolean)) {
+        throw new Error('Agent Ledger: archive cannot delete source row ' + number + ' containing formulas.');
+      }
+      candidates.push({cells, number});
+    }
+    if (pending.length) throw new Error('Agent Ledger: scan or resolve unprocessed rows before draining: ' + pending.join(', '));
+    if (!candidates.length) return 0;
+    const archive = spreadsheet.getSheetByName(ARCHIVE_TAB) || spreadsheet.insertSheet(ARCHIVE_TAB);
+    if (!archive.getLastRow()) archive.getRange(1, 1, 1, columns.length).setValues([columns]);
+    const archiveColumns = readRows(archive, BOOKKEEPING_HEADERS).columns;
+    if (columns.some(name => !name) || new Set(columns).size !== columns.length) {
+      throw new Error('Agent Ledger: archive requires unique, nonblank source headers.');
+    }
+    addColumns(archive, archiveColumns, columns);
+    const start = archive.getLastRow() + 1;
+    const rowRuns = [];
+    for (const {number} of candidates) {
+      const last = rowRuns[rowRuns.length - 1];
+      if (last && last.source + last.length === number) last.length++;
+      else rowRuns.push({source: number, length: 1});
+    }
+    const positions = columns.map(column => archiveColumns.indexOf(column));
+    const columnRuns = [];
+    for (const [index, position] of positions.entries()) {
+      const last = columnRuns[columnRuns.length - 1];
+      if (last && last.target + last.length === position + 1) last.length++;
+      else columnRuns.push({source: index + 1, target: position + 1, length: 1});
+    }
+    const formats = sourceRange.getNumberFormats();
+    const matches = (a, b) => a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
+    archive.insertRowsAfter(start - 1, candidates.length);
+    try {
+      let target = start;
+      for (const run of rowRuns) {
+        for (const span of columnRuns) {
+          const original = source.getRange(run.source, span.source, run.length, span.length);
+          const destination = archive.getRange(target, span.target, run.length, span.length);
+          original.copyTo(destination, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+          original.copyTo(destination, SpreadsheetApp.CopyPasteType.PASTE_VALUES, false);
+        }
+        target += run.length;
+      }
+      SpreadsheetApp.flush();
+      const destination = archive.getRange(start, 1, candidates.length, archiveColumns.length);
+      const copied = destination.getValues();
+      const copiedFormats = destination.getNumberFormats();
+      const current = sourceRange.getValues();
+      const currentFormats = sourceRange.getNumberFormats();
+      const currentFormulas = sourceRange.getFormulas();
+      if (source.getLastRow() !== values.length + 1 || source.getLastColumn() !== columns.length) {
+        throw new Error('Agent Ledger: source dimensions changed during archive.');
+      }
+      for (const [i, cells] of values.entries()) {
+        if (cells.some((cell, j) => !matches(cell, current[i][j]) ||
+            formats[i][j] !== currentFormats[i][j] || formulas[i][j] !== currentFormulas[i][j])) {
+          throw new Error('Agent Ledger: source changed during archive at row ' + (i + 2) + '.');
+        }
+      }
+      for (const [i, {cells, number}] of candidates.entries()) {
+        const row = number - 2;
+        if (cells.some((cell, j) => !matches(cell, copied[i][positions[j]]) || formats[row][j] !== copiedFormats[i][positions[j]])) {
+          throw new Error('Agent Ledger: archive verification failed at source row ' + number + '; source untouched.');
+        }
+      }
+    } catch (error) {
+      archive.deleteRows(start, candidates.length);
+      throw error;
+    }
+    if (drain) {
+      source.deleteRows(2, values.length);
+    } else {
+      for (const run of rowRuns.reverse()) source.deleteRows(run.source, run.length);
+    }
+    return candidates.length;
+  });
 }
 
 function installationToken(props, repo) {
@@ -439,8 +611,10 @@ function github(path, token, payload, allowMissing) {
   const status = response.getResponseCode();
   if (status === 404 && allowMissing) return null;
   if (status < 200 || status >= 300) {
-    throw new Error('GitHub ' + (options.method || 'get').toUpperCase() + ' ' +
+    const error = new Error('GitHub ' + (options.method || 'get').toUpperCase() + ' ' +
       path.split('?')[0] + ' returned HTTP ' + status + '.');
+    error.httpStatus = status;
+    throw error;
   }
   return JSON.parse(response.getContentText());
 }

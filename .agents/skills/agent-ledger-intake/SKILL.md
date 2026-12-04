@@ -12,14 +12,14 @@ what a row says, and no agent should either.
 
 ## File one task
 
-Submit one Form response per task. Use BoomTick's `scripts/agent_ledger.py`
+Submit one intake per task. Use BoomTick's `scripts/agent_ledger.py`
 with `AGENT_LEDGER_FORM_URL` set (or pass `--form-url` before the subcommand).
 For agent writes, use this CLI or remote-server's `scripts/ledger_post.py`
-(used by the S5 queue). Agents with a Google Drive connection may instead
-append the row directly to the response Sheet and update the
-agent-ledger.jsonl snapshot themselves, with no extra gate checks: the
-hook processes direct Sheet writes the same way as form submissions
-(daily scan plus the spreadsheet's Agent Ledger menu).
+(used by the S5 queue). With a Google Drive connection, append the intake to
+`Form Responses 1` and check its `Filing outcome` cell after the next scan.
+Put claims, progress reports and other non-intake notes in `Bookkeeping`,
+not the Form or response tab. A failed filing stays on its intake row and is
+retried by the hook.
 
 | Form field | What to enter |
 | --- | --- |

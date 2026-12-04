@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent Ledger CLI: post rows to the Agent Ledger Google Form.
+"""Agent Ledger CLI: file intakes and post bookkeeping.
 
 The Agent Ledger is a Google Form whose responses land in a Sheet. A Sheet-bound
 Apps Script (apps-script/agent-ledger-hook/) turns some rows into GitHub issues.
@@ -18,10 +18,9 @@ about the same URL stay distinct under the hook's latest-per-key folding. `post`
 keeps the legacy behavior (the --link URL doubles as the key) and warns.
 `update`/`claim` post under an existing key (from `new` or `read`).
 
-Writes go through the Form by default. With a Google Drive connection, set
-AGENT_LEDGER_SHEET_ID (or pass --sheet-id) and AGENT_LEDGER_TOKEN to append the
-row directly to the response Sheet through the Sheets API instead; the hook
-processes direct Sheet writes the same way.
+Set AGENT_LEDGER_SHEET_ID (or pass --sheet-id) and AGENT_LEDGER_TOKEN for
+Sheets access. Issue intakes go to the response tab; claims, updates and
+other notes go to Bookkeeping. Only issue intakes can use the Form.
 
 `read` prints the last captured snapshot from the ledger-hook's export: the
 Drive file named by AGENT_LEDGER_FILE_ID (fetched with AGENT_LEDGER_TOKEN), or
@@ -33,6 +32,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -52,8 +52,9 @@ F_LINK = "entry.1391612799"
 STATUSES = ["Act", "Later", "Needs Okay", "Done"]
 
 SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
-SHEET_RANGE = os.environ.get("AGENT_LEDGER_SHEET_RANGE", "A1")
-HEADER_RANGE = "A1:Z1"
+INTAKE_TAB = "Form Responses 1"
+BOOKKEEPING_TAB = "Bookkeeping"
+SHEET_RANGE = os.environ.get("AGENT_LEDGER_SHEET_RANGE", f"'{INTAKE_TAB}'!A1")
 
 HEADER_KEYS = {
     "timestamp": "timestamp",
@@ -169,7 +170,23 @@ def fetch_sheet_values(sheet_id, token, range_):
     return payload.get("values") or []
 
 
-def append_sheet_row(sheet_id, source, note, status, link, dry_run=False, token=None):
+def is_intake(note, status):
+    return status not in ("Done", "Later") and bool(
+        re.match(r"\[issue\](?:\s|$)", note.strip())
+    )
+
+
+def append_sheet_row(
+    sheet_id,
+    source,
+    note,
+    status,
+    link,
+    dry_run=False,
+    token=None,
+    *,
+    bookkeeping=False,
+):
     """Append one row directly to the Agent Ledger response Sheet.
 
     Used when a Google Drive connection is available (AGENT_LEDGER_SHEET_ID or
@@ -177,6 +194,9 @@ def append_sheet_row(sheet_id, source, note, status, link, dry_run=False, token=
     writes the same as Form submissions, so no extra gate checks are needed.
     """
     token = token or TOKEN
+    intake = not bookkeeping and is_intake(note, status)
+    append_range = SHEET_RANGE if intake else f"'{BOOKKEEPING_TAB}'!A1:F"
+    header_range = f"'{INTAKE_TAB if intake else BOOKKEEPING_TAB}'!1:1"
     values = {
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(
             timespec="seconds"
@@ -190,23 +210,22 @@ def append_sheet_row(sheet_id, source, note, status, link, dry_run=False, token=
         return {
             "dry_run": True,
             "sheet_id": sheet_id,
-            "url": sheet_append_url(sheet_id),
+            "url": sheet_append_url(sheet_id, append_range),
             "values": values,
         }
     if not token:
         return {
             "error": "AGENT_LEDGER_TOKEN required for direct Sheet append: set it "
-            "to a Drive/Sheets access token, or unset AGENT_LEDGER_SHEET_ID to "
-            "post through the Form"
+            "to a Drive/Sheets access token."
         }
-    header_values = fetch_sheet_values(sheet_id, token, HEADER_RANGE)
+    header_values = fetch_sheet_values(sheet_id, token, header_range)
     if not header_values or not any(str(h).strip() for h in header_values[0]):
         return {"error": "could not read a non-empty Agent Ledger Sheet header"}
     try:
         row = align_row(header_values[0], values)
     except ValueError as e:
         return {"error": str(e)}
-    req = sheet_append_request(sheet_id, row, token)
+    req = sheet_append_request(sheet_id, row, token, append_range)
     with urllib.request.urlopen(req, timeout=30) as resp:
         payload = json.loads(resp.read().decode("utf-8", "replace") or "{}")
     return {
@@ -359,6 +378,18 @@ def main():
         return 0
 
     # Direct Sheet append takes precedence when a sheet ID is available.
+    status = args.status or "Act"
+    note = getattr(args, "note", "")
+    bookkeeping = args.cmd in ("update", "claim") or not is_intake(note, status)
+    if bookkeeping and not args.sheet_id:
+        print(
+            json.dumps(
+                {
+                    "error": "Bookkeeping requires AGENT_LEDGER_SHEET_ID or --sheet-id; the intake Form accepts only [issue] submissions."
+                }
+            )
+        )
+        return 1
     if args.sheet_id:
         if args.cmd == "new":
             key = "task-" + uuid.uuid4().hex[:12]
@@ -397,6 +428,7 @@ def main():
                 args.key,
                 args.dry_run,
                 args.token,
+                bookkeeping=True,
             )
             res["key"] = args.key
         else:
@@ -449,26 +481,6 @@ def main():
         res["key"] = key
         if args.link:
             res["link"] = args.link
-    elif args.cmd == "claim":
-        res = post_row(
-            args.form_url,
-            args.source,
-            "claimed by " + args.source,
-            "Act",
-            args.key,
-            args.dry_run,
-        )
-        res["key"] = args.key
-    elif args.cmd == "update":
-        res = post_row(
-            args.form_url,
-            args.source,
-            args.note,
-            args.status or "Act",
-            args.key,
-            args.dry_run,
-        )
-        res["key"] = args.key
     else:
         res = post_row(
             args.form_url,
