@@ -36,13 +36,9 @@ python3.11 apps-script/agent-ledger-hook/check_unicode_parity.py
 
 It exits 1 on any difference or on an unassigned code point in the vectors. Fix differences by extending the casefold table, not by changing the reference.
 
-Submit writes only three statuses:
+The hook writes `FILED`, `DUPLICATE`, `NEEDS_INFO` or `FAILED`. A successful row shows the GitHub issue URL in **Filing outcome**; a rejected or failed row shows `FAILED: <cause> @ <UTC timestamp>`. Correct the original row if the input is invalid. The next automatic scan retries it without a new submission.
 
-- `NEEDS_INFO`: any of the five required fields is empty (the same list that blocks issue creation).
-- `DUPLICATE`: an earlier submission with the same `dedupe_hash` already has a filed issue. This status does not change issue creation, which still uses the dedup key below, so a reworded note with the same title is marked `DUPLICATE` and still files an issue.
-- `NEW`: complete and not a duplicate.
-
-The hook never writes `READY` or `DISPATCHED`. The S5 queue takes work from open GitHub issues with the `ready` label, not from Sheet status values. Only Ariel adds that label.
+The hook never writes `READY` or `DISPATCHED` and does not start a coder.
 
 ## Install
 
@@ -67,15 +63,17 @@ Required-field source merged in [#1394](https://github.com/arii/boomtick/pull/13
 
 Full live acceptance is still open in [#1402](https://github.com/arii/boomtick/issues/1402): other missing and blank cases, rejected replay, duplicate rejection and the concurrency guard. Only an authorized live check should submit through the Form; use data suitable for a public issue. A Sheet edit or a local test does not exercise the live trigger.
 
-If the issue was created but the `Done` response failed, resubmit the same data to retry the response without opening another issue.
+## Direct Sheet writes, dedupe and migration
 
-Only `Act` submissions with an allowlisted source, an allowlisted repo in the prefix and a link that is either an `https://` URL or a `task-<key>` are eligible. The first line of the note supplies the title; the full note and link go in the issue. The dedup key is the first 16 hexadecimal characters of SHA-256 over the exact link. The hook never fetches submitted links. The Form is not an authentication boundary. There is no daily filing cap. Instead a concurrency guard serializes filing: each submission holds the script lock for its whole check-and-create (dedup marker, title hash and the GitHub search for an existing ledger issue). A submission that can't get the lock within 30 s files nothing and posts one `Later` reply starting `Busy:`; resubmitting retries it. Failed executions appear under **Executions** in Apps Script.
+Direct writes belong in **Form Responses 1** and do not fire the spreadsheet Form trigger. Install exactly one hourly time-driven trigger for `scanPendingRows` as the Sheet owner; replace the old daily trigger when deploying. The Agent Ledger menu runs the same scan manually, but no manual action is required per intake.
 
-## Rows written directly to the Sheet
+The scan checks intake content and receipts across the entire response tab, independent of the old watermark. Recovery uses existing script properties, the recorded legacy `Done` receipts (including in **Archive**), and exact GitHub body markers. New creates use the normalized title/repo intake ID; the old link or source/note key remains readable for existing issues. A definite GitHub rejection can be retried; if GitHub may have accepted the POST, the next scan looks for the existing issue but does not send a second POST. If an uncertain create cannot be found after GitHub has indexed the repo, the operator must verify it was not created before removing the matching `pending:<intake_id>` script property.
 
-Form submissions are processed immediately by the `onFormSubmit` trigger. Rows written directly to the response Sheet (Sheets API appends by Drive-connected agents, manual edits) never fire that trigger, so `scanPendingRows` processes them through the same `processRow` filing path:
+Cut over only with the Sheet owner's authorization:
 
-- Install `scanPendingRows` as a time-driven trigger (daily). The spreadsheet also gains an **Agent Ledger** menu (`onOpen`) with **Process new rows** for an on-demand run of the same scan.
-- A `LAST_SCANNED_ROW` script property is the high-water mark. On first run it is armed at the current last row, so historical rows are never scanned. To process a known set of rows below the current end of the sheet, set `LAST_SCANNED_ROW` to the row just before them before the first run.
-- Rows above the watermark with intake columns already written are skipped. Rows that are not eligible intake rows get `SKIPPED` in the hook-owned `status` column and are never retried. Eligible rows are filed exactly like form submissions, under the same script lock, and the watermark advances only past rows actually processed; outcome rows appended during a scan are covered so they are not scanned as intake.
-- The `Link` column may hold an `https://` URL or a `task-<key>`; both are accepted by `eligible()` and both feed the same dedupe key.
+1. Pause filing triggers and external writers before deployment and migration. Do not run the Remote Server legacy live ledger filer against the same Sheet alongside this hook. Save a copy of the spreadsheet and preserve the existing script properties.
+2. Deploy to the **existing bound Apps Script project**. Run `setupBookkeeping` once to create **Bookkeeping** with its canonical header. Then deploy the updated spreadsheet writers; their non-intake writes require authenticated Sheets access and never fall back to the intake Form.
+3. Run `archiveNonIntakeRows` from the Apps Script editor only while writers are paused and nobody is editing or sorting this tab. It copies non-intake values into the existing **Archive** tab, verifies the copied values, then clears only those source rows. It never deletes rows, changes Form configuration, or clears an intake. A retry after interruption may duplicate an already copied archive row, but does not delete an unverified source row. The source grid can still contain blank rows.
+4. Restore the Form trigger and hourly scanner. A first run will process eligible historical intakes without receipts, so review that backlog before enabling the trigger. Never reset the existing `created:` or `hash:` properties. Sort whole rows, including all hook columns, rather than sorting only the Form values. Avoid concurrent structural edits during filing.
+
+For live acceptance, submit one clearly marked intake from the Gemini web app to **Form Responses 1**, wait for the hourly trigger, and confirm the same row's **Filing outcome** links to exactly one issue with the intended repo, title and body. Close the test issue and record the row number, URL and outcome text. The local integration test does not exercise the live trigger.
