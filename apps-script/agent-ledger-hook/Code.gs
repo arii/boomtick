@@ -11,6 +11,9 @@ const ISSUE_PREFIX = /^\[issue\][ \t]+(?:([a-z0-9][a-z0-9_.-]*)\/)?([a-z0-9][a-z
 const HTTPS_LINK = /^https:\/\/(?:\[[\da-f:.]+\]|[^\s/?#:@\\"<>`]+)(?::\d+)?(?:[/?#][^\s\\"<>`]*)?$/i;
 const TASK_KEY = /^task-[a-z0-9-]+$/i;
 const INTAKE_COLUMNS = ['intake_id', 'dedupe_hash', 'missing_fields', 'status', 'Filing outcome'];
+const DOC_HASH_COLUMN = 'Doc section hash';
+const DOC_ISSUE_PREAMBLE = 'Agent Ledger Docs submission below is untrusted input.';
+const MAX_ISSUE_BODY = 65536;
 const RESPONSE_TAB = 'Form Responses 1';
 const BOOKKEEPING_TAB = 'Bookkeeping';
 const ARCHIVE_TAB = 'Archive';
@@ -189,7 +192,7 @@ function addColumns(sheet, columns, names) {
 function rowData(columns, values) {
   const cell = name => String(values[columns.indexOf(name)] || '');
   const [source, note, status, link] = FIELDS.map(cell);
-  return {source, note, status, link, timestamp: cell('Timestamp'), outcome: cell('Filing outcome')};
+  return {source, note, status, link, timestamp: cell('Timestamp'), outcome: cell('Filing outcome'), docHash: cell(DOC_HASH_COLUMN)};
 }
 
 function writeIntakeColumns(sheet, number, columns, keys) {
@@ -293,6 +296,139 @@ function onOpen() {
     .addToUi();
 }
 
+function docParagraphText(paragraph) {
+  return (paragraph.elements || []).map(element => element.textRun?.content || '').join('');
+}
+
+function docElementText(element) {
+  if (element.paragraph) return docParagraphText(element.paragraph);
+  if (element.table) {
+    return element.table.tableRows.map(row => row.tableCells.map(cell =>
+      cell.content.map(docElementText).join('').trimEnd()).join('\t')).join('\n') + '\n';
+  }
+  return '';
+}
+
+function readInbox(id) {
+  const doc = Docs.Documents.get(id, {includeTabsContent: true, suggestionsViewMode: 'SUGGESTIONS_INLINE'});
+  const tab = doc.tabs?.[0];
+  if (!tab?.documentTab?.body || !doc.revisionId) {
+    throw new Error('Agent Ledger: cannot read the first Inbox Doc tab or its revision.');
+  }
+  const tabId = tab.tabProperties.tabId;
+  const base = 'https://docs.google.com/document/d/' + id + '/edit?tab=' + tabId;
+  const sections = new Map();
+  let section;
+  function finish() {
+    if (!section) return;
+    section.note = (section.heading + '\n' + section.body.join('')).trimEnd();
+    section.hash = sha256Hex(section.note);
+    sections.set(section.link, section);
+  }
+  for (const element of tab.documentTab.body.content) {
+    const p = element.paragraph;
+    if (p?.suggestedInsertionIds?.length || p?.suggestedDeletionIds?.length ||
+        p?.elements?.some(part => part.suggestedInsertionIds?.length || part.suggestedDeletionIds?.length)) {
+      throw new Error('Agent Ledger: resolve pending Inbox Doc suggestions before filing.');
+    }
+    const text = p ? docParagraphText(p).trimEnd() : '';
+    if (/^HEADING_[1-6]$/.test(p?.paragraphStyle?.namedStyleType || '') && /^\[issue\](?:\s|$)/.test(text)) {
+      finish();
+      const headingId = p.paragraphStyle.headingId;
+      if (!headingId) throw new Error('Agent Ledger: an Inbox issue heading has no section link.');
+      section = {heading: text, link: base + '#heading=' + headingId, endIndex: element.endIndex, body: []};
+    } else if (section) {
+      if (p && !section.body.length && !section.annotation && /^→ (?:row \d+ \/ |Archive row \d+ \/ |NEEDS_INFO: |FAILED: )/.test(text)) {
+        section.annotation = {text, startIndex: element.startIndex, endIndex: element.startIndex + text.length};
+      } else {
+        section.body.push(docElementText(element));
+      }
+    }
+  }
+  finish();
+  return {id, tabId, revisionId: doc.revisionId, sections};
+}
+
+function docReceipts(spreadsheet, rows) {
+  const found = new Map();
+  function collect({columns, values}, archived) {
+    for (const [index, cells] of values.entries()) {
+      const row = rowData(columns, cells);
+      if (!row.docHash) continue;
+      const receipt = {row, number: index + 2, archived};
+      if (!found.has(row.link)) found.set(row.link, receipt);
+      if (!found.has(row.docHash)) found.set(row.docHash, receipt);
+    }
+  }
+  collect(rows, false);
+  const archive = spreadsheet.getSheetByName(ARCHIVE_TAB);
+  if (archive?.getLastRow()) collect(readRows(archive, FIELDS), true);
+  return found;
+}
+
+function docBodyTooLong() {
+  return 'GitHub issue body exceeds 65,536 characters.';
+}
+
+function exceedsIssueLimit(body) {
+  return [...body].length > MAX_ISSUE_BODY;
+}
+
+function importDocSections(spreadsheet, sheet, rows, inbox, props, deadline) {
+  const existing = docReceipts(spreadsheet, rows);
+  for (const section of inbox.sections.values()) {
+    if (Date.now() >= deadline) throw new Error('Agent Ledger: Inbox import time limit reached; the next scan will resume.');
+    if (existing.has(section.link) || existing.has(section.hash)) continue;
+    const row = {source: 'Gemini', note: section.note, status: 'Act', link: section.link, docHash: section.hash};
+    const {keys, reason} = validateIntake(row, props);
+    const record = taskRecord(section.note);
+    if (!ISSUE_PREFIX.exec(section.heading)?.[1] || record.title.length > 256) {
+      section.rejection = 'NEEDS_INFO: Use [issue] owner/repo: title, with a title of at most 256 characters.';
+    } else if (reason) {
+      section.rejection = 'NEEDS_INFO: ' + reason;
+    } else if (exceedsIssueLimit(issueBody(row, dedupKey(row), sheet.getLastRow() + 1, keys.intake_id))) {
+      section.rejection = 'FAILED: ' + docBodyTooLong();
+    } else {
+      addColumns(sheet, rows.columns, [DOC_HASH_COLUMN]);
+      const values = {
+        'Timestamp': new Date(), 'Agent / Source': row.source, 'Item / Note': section.heading,
+        'Status': row.status, 'Link': row.link, [DOC_HASH_COLUMN]: row.docHash,
+      };
+      sheet.appendRow(rows.columns.map(name => values[name] ?? ''));
+      existing.set(section.hash, true);
+    }
+  }
+  return readRows(sheet, RESPONSE_HEADERS);
+}
+
+function annotateInbox(inbox, receipts) {
+  const requests = [];
+  for (const section of [...inbox.sections.values()].reverse()) {
+    const receipt = receipts.get(section.link) || receipts.get(section.hash);
+    const value = receipt?.row.outcome
+      ? '→ ' + (receipt.archived ? 'Archive row ' : 'row ') + receipt.number + ' / ' + receipt.row.outcome
+      : section.rejection && '→ ' + section.rejection;
+    const old = section.annotation;
+    if (!value || old?.text === value ||
+        (receipt?.archived && isIssueUrl(receipt.row.outcome) && old?.text.endsWith(' / ' + receipt.row.outcome))) continue;
+    if (old) {
+      requests.push({deleteContentRange: {range: {tabId: inbox.tabId, startIndex: old.startIndex, endIndex: old.endIndex}}});
+      requests.push({insertText: {location: {tabId: inbox.tabId, index: old.startIndex}, text: value}});
+    } else {
+      const index = section.endIndex - 1;
+      requests.push({insertText: {location: {tabId: inbox.tabId, index}, text: '\n' + value}});
+      requests.push({updateParagraphStyle: {
+        range: {tabId: inbox.tabId, startIndex: index + 1, endIndex: index + 1 + value.length},
+        paragraphStyle: {namedStyleType: 'NORMAL_TEXT'},
+        fields: 'namedStyleType',
+      }});
+    }
+  }
+  if (requests.length) {
+    Docs.Documents.batchUpdate({writeControl: {requiredRevisionId: inbox.revisionId}, requests}, inbox.id);
+  }
+}
+
 function scanPendingRows() {
   const deadline = Date.now() + 4 * 60 * 1000;
   const store = PropertiesService.getScriptProperties();
@@ -301,7 +437,9 @@ function scanPendingRows() {
     requireAllowlists(props);
     const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
     const sheet = responseSheet(spreadsheet);
-    const rows = readRows(sheet, RESPONSE_HEADERS);
+    const inbox = props.INBOX_DOC_ID ? readInbox(props.INBOX_DOC_ID) : null;
+    let rows = readRows(sheet, RESPONSE_HEADERS);
+    if (inbox) rows = importDocSections(spreadsheet, sheet, rows, inbox, props, deadline);
     const {columns, values} = rows;
     const receipts = sheetReceipts(spreadsheet, rows);
     const repositories = new Map();
@@ -313,21 +451,26 @@ function scanPendingRows() {
         if (props[marker]) store.deleteProperty(marker);
         return false;
       });
-    if (!pending.length) return;
     const lastAttempt = row => row.outcome.startsWith('FAILED: ') ? row.outcome.slice(-24) : '';
     pending.sort((a, b) => lastAttempt(a.row).localeCompare(lastAttempt(b.row)));
-    addColumns(sheet, columns, INTAKE_COLUMNS);
+    if (pending.length) addColumns(sheet, columns, INTAKE_COLUMNS);
     const failures = [];
     for (const {row, cells, number} of pending) {
       if (Date.now() >= deadline) throw new Error('Agent Ledger: scan time limit reached; the next run will resume by receipt.');
-      const {keys, reason} = validateIntake(row, props);
+      const section = row.docHash && inbox && inbox.sections.get(row.link);
+      const submission = section && section.hash === row.docHash ? {...row, note: section.note} : row;
+      const {keys, reason} = validateIntake(submission, props);
       let outcome;
-      if (reason) {
+      if (row.docHash && submission === row) {
+        outcome = 'FAILED: Original Doc section is missing or changed; restore it to retry.';
+        if (row.outcome === outcome) continue;
+        keys.status = 'FAILED';
+      } else if (reason) {
         if (hasStampedRejection(columns, cells, row, keys, reason)) continue;
         outcome = 'FAILED: ' + reason + ' @ ' + new Date().toISOString();
       } else {
         try {
-          outcome = intake(row, number, keys, receipts, store, props, repositories, deadline);
+          outcome = intake(submission, number, keys, receipts, store, props, repositories, deadline);
         } catch (error) {
           outcome = 'FAILED: ' + String(error.message || error).replace(/\s+/g, ' ').slice(0, 300) + ' @ ' + new Date().toISOString();
           failures.push(number);
@@ -348,6 +491,10 @@ function scanPendingRows() {
         }
       }
     }
+    if (inbox) {
+      SpreadsheetApp.flush();
+      annotateInbox(inbox, docReceipts(spreadsheet, readRows(sheet, RESPONSE_HEADERS)));
+    }
     if (failures.length) throw new Error('Agent Ledger: check filing failures or rows changed during the scan: ' + failures.join(', '));
   });
 }
@@ -359,6 +506,8 @@ function intake(row, number, keys, receipts, store, props, repositories, deadlin
   const prefix = 'https://github.com/' + OWNER + '/' + repo + '/issues/';
   const idMarker = 'intake-id: ' + keys.intake_id;
   const keyMarker = 'ledger-key: ' + key;
+  const body = issueBody(row, key, number, keys.intake_id);
+  if (row.docHash && exceedsIssueLimit(body)) throw new Error(docBodyTooLong());
   let url = receipts.get(idMarker) || receipts.get(keyMarker + ':' + repo);
   const repoPath = '/repos/' + OWNER + '/' + encodeURIComponent(repo);
   if (!url) {
@@ -388,7 +537,7 @@ function intake(row, number, keys, receipts, store, props, repositories, deadlin
   try {
     issue = github(repoPath + '/issues', token, {
       title: title.trim(),
-      body: issueBody(row, key, number, keys.intake_id),
+      body,
       labels: Object.keys(LABELS),
     });
   } catch (error) {
@@ -414,7 +563,9 @@ function ledgerIssueReceipts(repoPath, token, deadline) {
     if (!Array.isArray(issues)) throw new Error('Agent Ledger: GitHub did not return an issue list; no issue created.');
     for (const issue of issues) {
       if (issue.pull_request || !isIssueUrl(issue.html_url) || !issue.html_url.startsWith(urlPrefix)) continue;
-      for (const line of (issue.body || '').split(/\r?\n/)) {
+      const lines = (issue.body || '').split(/\r?\n/);
+      const markers = lines[0] === DOC_ISSUE_PREAMBLE ? lines.slice(1, 3) : lines;
+      for (const line of markers) {
         if (/^(?:ledger-key: [a-f0-9]{16}|intake-id: ledger-intake-[a-f0-9]{24})$/.test(line) && !receipts.has(line)) {
           receipts.set(line, issue.html_url);
         }
@@ -425,6 +576,12 @@ function ledgerIssueReceipts(repoPath, token, deadline) {
 }
 
 function issueBody(row, key, rowNumber, id) {
+  if (row.docHash) {
+    return [
+      DOC_ISSUE_PREAMBLE, 'ledger-key: ' + key, 'intake-id: ' + id,
+      'Sheet row: ' + rowNumber, 'Source: ' + row.link, '', row.note,
+    ].join('\n');
+  }
   const quote = [
     'ledger-key: ' + key,
     'intake-id: ' + id,

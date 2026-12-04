@@ -159,6 +159,7 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
         getLastRow: () => grid.length,
         getMaxColumns: () => 26,
         getMaxRows: () => 1000,
+        appendRow: (values: string[]) => grid.push(values),
         insertRowsAfter: (row: number, count: number) => {
           grid.splice(row, 0, ...Array.from({ length: count }, () => []));
           formats.splice(row, 0, ...Array.from({ length: count }, () => []));
@@ -212,10 +213,13 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
       return path.endsWith('/issues') ? { html_url: issueUrl } : {};
     });
     const releaseLock = vi.fn();
+    const getDoc = vi.fn();
+    const updateDoc = vi.fn();
     const api = runInNewContext(source + '\ninstallationToken = mintToken; github = request; ({ onFormSubmit, scanPendingRows, archiveNonIntakeRows, archiveProcessedIntakeRows, setupBookkeeping });', {
       ...context,
       mintToken,
       request,
+      Docs: { Documents: { get: getDoc, batchUpdate: updateDoc } },
       PropertiesService: { getScriptProperties: () => ({
         getProperty: (key: string) => stored.get(key),
         setProperty: (key: string, value: string) => stored.set(key, value),
@@ -245,8 +249,70 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     };
     const cells = (number: number) => Object.fromEntries(grid[0].map((name, i) => [name, grid[number - 1][i]]));
     const issues = () => request.mock.calls.filter(([path]) => path.endsWith('/issues'));
-    return { ...api, grid, archive, sheet, archiveSheet: sheets.get('Archive')!, bookkeeping, stored, request, releaseLock, append, submit, cells, issues, mintToken, writeValues };
+    return { ...api, grid, archive, sheet, archiveSheet: sheets.get('Archive')!, bookkeeping, stored, request, releaseLock, append, submit, cells, issues, mintToken, writeValues, getDoc, updateDoc };
   }
+
+  function inbox(...sections: { heading: string; body: string; annotation?: string }[]) {
+    let index = 1;
+    const paragraph = (text: string, headingId?: string) => {
+      const startIndex = index;
+      index += text.length + 1;
+      return {
+        startIndex, endIndex: index,
+        paragraph: {
+          paragraphStyle: { namedStyleType: headingId ? 'HEADING_2' : 'NORMAL_TEXT', headingId },
+          elements: [{ textRun: { content: text + '\n' } }],
+        },
+      };
+    };
+    return { revisionId: 'revision', tabs: [{
+      tabProperties: { tabId: 't.inbox' },
+      documentTab: { body: { content: sections.flatMap(({ heading, body, annotation }, i) => [
+        paragraph(heading, 'h.' + i), ...(annotation ? [paragraph(annotation)] : []),
+        ...body.split('\n').map(line => paragraph(line)),
+      ]) } },
+    }] };
+  }
+
+  it('files the full Doc section, resumes failed annotation from the row receipt, and honors archived intake', () => {
+    const h = setup({ INBOX_DOC_ID: 'inbox' });
+    const heading = '[issue] arii/remote-server: Doc intake';
+    const body = complete('Doc intake').split('\n').slice(1).join('\n') + '\nContext: ' + 'details '.repeat(7000) + '\nVerify: run the fixture.';
+    const link = 'https://docs.google.com/document/d/inbox/edit?tab=t.inbox#heading=h.0';
+    h.getDoc.mockReturnValue(inbox({ heading, body }));
+    h.updateDoc.mockImplementationOnce(() => { throw new Error('Doc revision changed'); });
+    expect(() => h.scanPendingRows()).toThrow('Doc revision changed');
+    expect(h.cells(2)).toMatchObject({ 'Agent / Source': 'Gemini', 'Item / Note': heading, Link: link, status: 'FILED', 'Filing outcome': issueUrl });
+    expect(h.cells(2)['Doc section hash']).toMatch(/^[0-9a-f]{64}$/);
+    const payload = h.issues()[0][2] as { body: string };
+    expect(payload.body.endsWith(heading + '\n' + body)).toBe(true);
+    h.scanPendingRows();
+    expect(h.updateDoc).toHaveBeenLastCalledWith(expect.objectContaining({
+      writeControl: { requiredRevisionId: 'revision' },
+      requests: expect.arrayContaining([expect.objectContaining({
+        insertText: { location: { tabId: 't.inbox', index: heading.length + 1 }, text: '\n→ row 2 / ' + issueUrl },
+      })]),
+    }), 'inbox');
+    h.getDoc.mockReturnValue(inbox({ heading, body, annotation: '→ row 2 / ' + issueUrl }));
+    expect(h.archiveProcessedIntakeRows()).toBe(1);
+    h.scanPendingRows();
+    expect(h.grid).toHaveLength(1);
+    expect(h.issues()).toHaveLength(1);
+    expect(h.updateDoc).toHaveBeenCalledTimes(2);
+  });
+
+  it('annotates invalid and oversized Doc sections without creating Sheet rows or GitHub issues', () => {
+    const h = setup({ INBOX_DOC_ID: 'inbox' });
+    h.getDoc.mockReturnValue(inbox(
+      { heading: '[issue] arii/remote-server: Incomplete', body: 'Problem: Missing fields.' },
+      { heading: '[issue] arii/remote-server: Oversized', body: 'Problem: ' + 'x'.repeat(65536) + '\nDone when: done\nOut of scope: none' },
+    ));
+    h.scanPendingRows();
+    expect(h.grid).toHaveLength(1);
+    expect(h.issues()).toHaveLength(0);
+    expect(JSON.stringify(h.updateDoc.mock.calls)).toContain('→ NEEDS_INFO: Missing required task field:');
+    expect(JSON.stringify(h.updateDoc.mock.calls)).toContain('→ FAILED: GitHub issue body exceeds 65,536 characters.');
+  });
 
   it('files Form and direct intakes with the expected issue body and no dispatch label', () => {
     const h = setup();

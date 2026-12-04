@@ -21,5 +21,5 @@ https://docs.google.com/document/d/1Ilt0n4MxgWBbuiMEYul0Mt0yJwJp28jHHAHS3kbB-K4/
 Use a real Heading 2 paragraph for the exact line [issue] owner/repo: concise title. Follow it with normal paragraphs, lists, and code as needed. Start the required sections on their own lines with Problem:, Out of scope:, and Done when:; also include Context:, Steps:, and Verify:. Use as much detail as needed for a CLI coding agent to reproduce and implement the work. State measurable acceptance criteria and keep one issue per heading. Use only content approved for public GitHub; omit secrets and private information. Leave existing sections and receipt annotations untouched. Do not create a substitute document, write to Sheets or GitHub, or claim an append until it is verified. If the edit tool cannot append, return the exact error and stop.
 ```
 
-The current Apps Script hook reads the Sheet, not the Inbox Doc. Appending
-to the Doc does not itself file a GitHub issue.
+Filing requires an authorized Doc importer configured as described in the
+[hook README](README.md#long-form-gemini-intake).
