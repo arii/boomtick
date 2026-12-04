@@ -30,7 +30,7 @@ def reply(prompt=10, completion=20, reasoning=0, finish="stop", tool=None):
     }
 
 
-def setup(store, monkeypatch, count=2, provider_ids=None):
+def setup(store, monkeypatch, count=2, provider_ids=None, **model_overrides):
     configuration = []
     for i in range(count):
         provider_id = provider_ids[i] if provider_ids else f"p{i}"
@@ -59,6 +59,7 @@ def setup(store, monkeypatch, count=2, provider_ids=None):
                     "context_length": 100000,
                     "rpm": 30,
                     "daily": None,
+                    **model_overrides,
                 }
             ],
         )
@@ -101,7 +102,13 @@ def assert_text_only(messages):
 
 
 def test_google_converts_unsigned_tool_history_from_groq(store, monkeypatch):
-    configuration = setup(store, monkeypatch, provider_ids=("google", "groq"))
+    configuration = setup(
+        store,
+        monkeypatch,
+        provider_ids=("google", "groq"),
+        input_price=0.0001,
+        max_output_tokens=100,
+    )
     tool_reply = reply(tool={"name": "lookup", "arguments": "{}"}, finish="tool_calls")
     sent = []
 
@@ -204,7 +211,13 @@ def test_other_provider_gets_original_history_after_google_fails(store, monkeypa
 def test_google_reuses_its_tool_signature(
     store, monkeypatch, client_preserves_signature
 ):
-    configuration = setup(store, monkeypatch, provider_ids=("google", "groq"))
+    configuration = setup(
+        store,
+        monkeypatch,
+        provider_ids=("google", "groq"),
+        input_price=0.0001,
+        max_output_tokens=100,
+    )
     tool_reply = reply(tool={"name": "lookup", "arguments": "{}"}, finish="tool_calls")
     calls = tool_reply["choices"][0]["message"]["tool_calls"]
     extra = {"google": {"thought_signature": "native-signature"}}
@@ -850,7 +863,9 @@ def test_context_window(store, monkeypatch):
 
 
 def test_tool_loop_session_and_canonical_arguments(store, monkeypatch):
-    configuration = setup(store, monkeypatch, 1)
+    configuration = setup(
+        store, monkeypatch, 1, input_price=0.0001, max_output_tokens=100
+    )
 
     def call(session, arguments):
         payload = reply(tool={"name": "search", "arguments": arguments})

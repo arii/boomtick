@@ -56,6 +56,7 @@ class Store:
         self.db.commit()
         self._backfill_daily_spend()
         self._backfill_openai_spend()
+        self._backfill_session_spend()
         os.chmod(self.path, 0o600)
 
     def replace_models(self, provider, models):
@@ -147,23 +148,48 @@ class Store:
             self.db.execute(
                 "DELETE FROM openai_reservations WHERE trace_id=?", (trace_id,)
             )
+            self.db.execute("DELETE FROM session_spend WHERE trace_id=?", (trace_id,))
 
-    def reserve_openai_attempt(self, trace_id, bound):
-        if type(bound) not in (float, int) or not math.isfinite(bound) or bound <= 0:
-            return None
+    def session_spend(self, session):
+        return math.fsum(
+            cost
+            for (cost,) in self.db.execute(
+                "SELECT cost FROM session_spend WHERE session=?", (session,)
+            )
+        )
+
+    def reserve_attempt(self, trace_id, bound, *, session, session_cap, openai):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            day = datetime.now(OPENAI_DAY_ZONE).date().isoformat()
-            cost, reserved, _, _ = self._openai_day_totals(day)
-            if math.fsum((cost, reserved, bound)) > OPENAI_DAY_CAP_USD:
-                return None
-            self.db.execute(
-                """INSERT INTO openai_reservations VALUES (?, ?, ?, 1)
-                ON CONFLICT(day, trace_id) DO UPDATE SET
-                    cost = cost + excluded.cost, attempts = attempts + 1""",
-                (day, trace_id, bound),
-            )
-        return day
+            if session:
+                spent = self.session_spend(session)
+                if (
+                    spent >= session_cap
+                    or bound is None
+                    or math.fsum((spent, bound)) > session_cap
+                ):
+                    return "session", None
+            day = None
+            if openai:
+                if bound is None or bound <= 0:
+                    return "openai", None
+                day = datetime.now(OPENAI_DAY_ZONE).date().isoformat()
+                cost, reserved, _, _ = self._openai_day_totals(day)
+                if math.fsum((cost, reserved, bound)) > OPENAI_DAY_CAP_USD:
+                    return "openai", None
+                self.db.execute(
+                    """INSERT INTO openai_reservations VALUES (?, ?, ?, 1)
+                    ON CONFLICT(day, trace_id) DO UPDATE SET
+                        cost = cost + excluded.cost, attempts = attempts + 1""",
+                    (day, trace_id, bound),
+                )
+            if session and bound:
+                self.db.execute(
+                    """INSERT INTO session_spend VALUES (?, ?, ?)
+                    ON CONFLICT(trace_id) DO UPDATE SET cost = cost + excluded.cost""",
+                    (trace_id, session, bound),
+                )
+        return None, day
 
     def save_trace(self, trace):
         with self.db:
@@ -185,8 +211,49 @@ class Store:
             self._add_openai_spend(
                 trace["trace_id"], trace["timestamp"], trace["attempts"]
             )
+            self._settle_session_spend(trace)
             self.db.execute(
                 "DELETE FROM openai_reservations WHERE trace_id=?", (trace["trace_id"],)
+            )
+
+    def _backfill_session_spend(self):
+        exists = (
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_spend'"
+        )
+        if self.db.execute(exists).fetchone():
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute(exists).fetchone():
+                return
+            self.db.execute("""
+                CREATE TABLE session_spend (
+                    trace_id TEXT PRIMARY KEY, session TEXT NOT NULL, cost REAL NOT NULL)
+            """)
+            self.db.execute(
+                "CREATE INDEX session_spend_session ON session_spend(session)"
+            )
+            for (data,) in self.db.execute("SELECT data FROM traces"):
+                self._settle_session_spend(json.loads(data))
+
+    def _settle_session_spend(self, trace):
+        if not (session := trace.get("session_id")):
+            return
+        costs = []
+        for attempt in trace["attempts"]:
+            if not attempt["called"]:
+                continue
+            cost = attempt["cost_usd"]
+            if cost is None:
+                cost = attempt.get("cost_upper_bound_usd")
+            if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+                cost = math.inf
+            costs.append(cost)
+        if costs:
+            self.db.execute(
+                """INSERT INTO session_spend VALUES (?, ?, ?)
+                ON CONFLICT(trace_id) DO UPDATE SET cost = excluded.cost""",
+                (trace["trace_id"], session, math.fsum(costs)),
             )
 
     def _backfill_openai_spend(self):

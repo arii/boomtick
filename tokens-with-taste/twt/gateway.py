@@ -534,6 +534,14 @@ class Gateway:
         free_wait_seconds=None,
     ):
         disabled_providers()  # Reject misspelled exclusions before serving requests.
+        try:
+            self.session_cap = float(os.environ.get("TWT_SESSION_CAP_USD", "1"))
+            if not 0 <= self.session_cap < float("inf"):
+                raise ValueError
+        except ValueError:
+            raise ValueError(
+                "TWT_SESSION_CAP_USD must be a finite nonnegative number"
+            ) from None
         self.store = store
         self.client = client
         self.providers = (
@@ -797,6 +805,8 @@ class Gateway:
         disconnected=None,
         max_cost=None,
     ):
+        if session and self.store.session_spend(session) >= self.session_cap:
+            return self.session_cap_error(), 402, {"X-Cost-Usd": "0"}
         trace_id = trace_id or str(uuid.uuid4())
         if not self.store.reserve_trace(trace_id):
             return (
@@ -819,6 +829,14 @@ class Gateway:
             if not dispatch["started"]:
                 self.store.release_trace(trace_id)
             raise
+
+    def session_cap_error(self):
+        return {
+            "error": {
+                "message": f"TwT session spend cap (${self.session_cap:g}) reached or the next attempt cannot fit within the remaining budget.",
+                "type": "session_cap_reached",
+            }
+        }
 
     async def _complete(
         self,
@@ -898,6 +916,7 @@ class Gateway:
         names_models = set()
         waited = 0
         attempted_by_provider = defaultdict(set)
+        session_blocked = False
         while pending:
             if trace["trace_id"] in self.cancelled or (
                 disconnected and await disconnected()
@@ -1102,11 +1121,12 @@ class Gateway:
                     }
             is_openai = provider["id"] == "openai"
             bound_details = {}
+            if (session or max_cost is not None) and (is_openai or not free_model):
+                bound_details = cost_upper_bound(attempt["request"], model)
+            bound = bound_details.get("cost_upper_bound_usd")
             if max_cost is not None and (is_openai or not free_model):
                 # Request cost ceiling (X-Max-Cost-Usd): this attempt's worst case plus every
                 # earlier called attempt's actual or reserved cost must fit, or it is never sent.
-                bound_details = cost_upper_bound(attempt["request"], model)
-                bound = bound_details.get("cost_upper_bound_usd")
                 committed = [
                     a["cost_usd"]
                     if a["cost_usd"] is not None
@@ -1132,13 +1152,20 @@ class Gateway:
                         if reservation in window:
                             window.remove(reservation)
                     continue
-            if is_openai:
-                day = self.store.reserve_openai_attempt(
-                    trace_id, bound_details.get("cost_upper_bound_usd")
+            if is_openai or session:
+                blocked, day = self.store.reserve_attempt(
+                    trace_id,
+                    0.0 if free_model and not is_openai else bound,
+                    session=session,
+                    session_cap=self.session_cap,
+                    openai=is_openai,
                 )
-                if day is None:
+                if blocked:
+                    session_blocked |= blocked == "session"
                     attempt["reason"] = (
-                        "OpenAI daily spend tripwire: worst case exceeds remaining daily budget"
+                        "session spend cap: worst case cannot fit within the remaining budget"
+                        if blocked == "session"
+                        else "OpenAI daily spend tripwire: worst case exceeds remaining daily budget"
                     )
                     attempt["request"] = None
                     async with self.lock:
@@ -1146,7 +1173,8 @@ class Gateway:
                         if reservation in window:
                             window.remove(reservation)
                     continue
-                attempt["openai_day"] = day
+                if day is not None:
+                    attempt["openai_day"] = day
             attempt["called"] = True
             if strong:
                 trace["attempts"].append(attempt)
@@ -1344,10 +1372,15 @@ class Gateway:
                 if attempt["http_status"] != 429:
                     hard_failure = True
                 attempt["latency_ms"] = (self.clock() - request_start) * 1000
-                if is_openai and attempt["cost_usd"] is None:
+                if (is_openai or session) and attempt["cost_usd"] is None:
                     attempt.update(bound_details)
-                if (is_openai or not model["free"]) and attempt["cost_usd"] is None:
+                if (
+                    is_openai or not model["free"] or (session and not free_model)
+                ) and attempt["cost_usd"] is None:
                     attempt.update(cost_upper_bound(attempt["request"], model, attempt))
+        if response_payload is None and session_blocked:
+            response_payload = self.session_cap_error()
+            trace["http_status"] = 402
         if response_payload is None:
             reasons = "; ".join(
                 f"{a['provider']} ({a['model']}): {a['reason']}"

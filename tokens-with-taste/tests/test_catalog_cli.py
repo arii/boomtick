@@ -342,7 +342,8 @@ def test_cli_empty_error_and_since(store, capsys):
 
 
 def test_cli_report_inspect_flagged_and_models(store, monkeypatch, capsys):
-    configuration = setup(store, monkeypatch)
+    monkeypatch.setenv("TWT_SESSION_CAP_USD", "100")
+    configuration = setup(store, monkeypatch, max_output_tokens=100)
 
     def handler(request):
         if request.url.host == "p0.test":
