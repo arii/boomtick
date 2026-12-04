@@ -476,6 +476,8 @@ class QualityMixin(IssueMixin):
             viewports = ["mobile-375", "mobile-390", "mobile-430"]
 
         flags = []
+        if screenshots_only:
+            flags.append("--screenshots-only")
         if images_only:
             flags.append("--images-only")
         if overflow_only:

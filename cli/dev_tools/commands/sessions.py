@@ -116,6 +116,8 @@ def lighthouse(ctx, route):
 def screenshots(ctx, route):
     orch = ctx.obj["ORCHESTRATOR"]
     res = orch.run_ux_audit(route=route, screenshots_only=True)
+    if res.get("status") == "error":
+        err(ctx, "Screenshot capture failed.", data=res)
     out(ctx, "Screenshots captured.", data=res)
 
 
