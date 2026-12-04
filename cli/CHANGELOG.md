@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.25.2](https://github.com/arii/boomtick/compare/cli-v0.25.1...cli-v0.25.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **submit:** stage deletions, tolerate phantom scope paths ([#1523](https://github.com/arii/boomtick/issues/1523)) ([cc7624f](https://github.com/arii/boomtick/commit/cc7624f6c140b40b7727aa9c73a6dd803fdbc711))
+* **ux-report:** keep separate drafts when route slugs collide ([#1566](https://github.com/arii/boomtick/issues/1566)) ([#1569](https://github.com/arii/boomtick/issues/1569)) ([386197e](https://github.com/arii/boomtick/commit/386197ee67a78f9ce4ed8e7044a65ab3dc7b053a))
+* **ux:** screenshots-only mode captures without running the audit ([#1570](https://github.com/arii/boomtick/issues/1570)) ([#1572](https://github.com/arii/boomtick/issues/1572)) ([07ad1cf](https://github.com/arii/boomtick/commit/07ad1cf61b256c882a8168170bcdc8bf0afe4b70))
+* **worktree,submit:** reuse existing issue branch and PR on redispatch ([#1527](https://github.com/arii/boomtick/issues/1527)) ([8a480fb](https://github.com/arii/boomtick/commit/8a480fb90e5807fe796bb3eadc032098e3d30330))
+* **worktree:** stop linking node_modules into issue worktrees ([#1543](https://github.com/arii/boomtick/issues/1543)) ([ed663d6](https://github.com/arii/boomtick/commit/ed663d6e2ccc678200ddfa5fe5911c8dfce182e8))
+
 ## [0.25.1](https://github.com/arii/boomtick/compare/cli-v0.25.0...cli-v0.25.1) (2026-11-29)
 
 
