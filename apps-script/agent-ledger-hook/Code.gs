@@ -20,7 +20,6 @@ const RESPONSE_HEADERS = ['Timestamp', ...FIELDS];
 // Each maps to the note section it is parsed from, or to the [issue] prefix for title and repo.
 const REQUIRED_FIELDS = ['title', 'repo', 'problem', 'scope', 'done_when'];
 const FIELD_LABELS = {title: 'title', repo: 'repo', problem: 'Problem', scope: 'Out of scope', done_when: 'Done when'};
-const HASH_MARKER = 'hash:';
 // Python str.isspace() set, used for strip() and re \s in ledger_intake.normalize().
 const PY_SPACE = '\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
 const PY_SPACE_EDGES = new RegExp('^[' + PY_SPACE + ']+|[' + PY_SPACE + ']+$', 'g');
@@ -57,8 +56,6 @@ function allowlist(value) {
   return (value || '').split(',').map(item => item.trim()).filter(Boolean);
 }
 
-// With either allowlist empty every row is ineligible, and the scan would stamp them SKIPPED for good.
-// Abort before any write instead.
 function requireAllowlists(props) {
   if (!allowlist(props.ALLOWED_SOURCES).length || !allowlist(props.ALLOWED_REPOS).length) {
     throw new Error('Set ALLOWED_SOURCES and ALLOWED_REPOS in Script Properties before filing.');
@@ -224,15 +221,21 @@ function isIssueUrl(value) {
   return /^https:\/\/github\.com\/arii\/[a-z0-9_.-]+\/issues\/\d+$/i.test(value);
 }
 
-function legacyReceipts(spreadsheet, rows) {
+function sheetReceipts(spreadsheet, rows) {
   const archive = spreadsheet.getSheetByName(ARCHIVE_TAB);
   const sources = archive && archive.getLastRow() ? [rows, readRows(archive, FIELDS)] : [rows];
   const receipts = new Map();
   for (const {columns, values} of sources) {
     for (const cells of values) {
       const row = rowData(columns, cells);
+      if (hasIntakePrefix(row) && hasCurrentReceipt(columns, cells, row)) {
+        receipts.set('intake-id: ' + cells[columns.indexOf('intake_id')], row.outcome);
+        receipts.set('ledger-key: ' + dedupKey(row) + ':' + row.outcome.split('/')[4], row.outcome);
+      }
       const key = /^issue filed for ([a-f0-9]{16})$/.exec(row.note);
-      if (row.status === 'Done' && key && isIssueUrl(row.link)) receipts.set(key[1], row.link);
+      if (row.status === 'Done' && key && isIssueUrl(row.link)) {
+        receipts.set('ledger-key: ' + key[1] + ':' + row.link.split('/')[4], row.link);
+      }
     }
   }
   return receipts;
@@ -274,16 +277,23 @@ function onOpen() {
 function scanPendingRows() {
   const deadline = Date.now() + 4 * 60 * 1000;
   const store = PropertiesService.getScriptProperties();
-  const props = store.getProperties();
-  requireAllowlists(props);
   withLedgerLock(() => {
+    const props = store.getProperties();
+    requireAllowlists(props);
     const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
     const sheet = responseSheet(spreadsheet);
     const rows = readRows(sheet, RESPONSE_HEADERS);
     const {columns, values} = rows;
-    const receipts = legacyReceipts(spreadsheet, rows);
+    const receipts = sheetReceipts(spreadsheet, rows);
+    const repositories = new Map();
     const pending = values.map((cells, index) => ({row: rowData(columns, cells), cells, number: index + 2}))
-      .filter(({row, cells}) => hasIntakePrefix(row) && !['Done', 'Later'].includes(row.status) && !hasCurrentReceipt(columns, cells, row));
+      .filter(({row, cells}) => {
+        if (!hasIntakePrefix(row) || ['Done', 'Later'].includes(row.status)) return false;
+        if (!hasCurrentReceipt(columns, cells, row)) return true;
+        const marker = 'pending:' + cells[columns.indexOf('intake_id')];
+        if (props[marker]) store.deleteProperty(marker);
+        return false;
+      });
     if (!pending.length) return;
     const lastAttempt = row => row.outcome.startsWith('FAILED: ') ? row.outcome.slice(-24) : '';
     pending.sort((a, b) => lastAttempt(a.row).localeCompare(lastAttempt(b.row)));
@@ -292,18 +302,30 @@ function scanPendingRows() {
     for (const {row, cells, number} of pending) {
       if (Date.now() >= deadline) throw new Error('Agent Ledger: scan time limit reached; the next run will resume by receipt.');
       const keys = {intake_id: '', dedupe_hash: '', missing_fields: '', status: 'FAILED'};
-      let outcome;
-      try {
-        if (!eligible(row, props)) throw new Error('Intake must be Act, use an allowlisted source and repo, and have a valid Link and [issue] title.');
+      let reason;
+      if (eligible(row, props)) {
         Object.assign(keys, intakeKeys(row));
         if (keys.missing_fields) {
-          throw new Error('Missing required task field: ' + keys.missing_fields.split(',').map(name => FIELD_LABELS[name]).join(', ') + '.');
+          keys.status = 'NEEDS_INFO';
+          reason = 'Missing required task field: ' + keys.missing_fields.split(',').map(name => FIELD_LABELS[name]).join(', ') + '.';
         }
-        outcome = intake(row, number, keys, receipts, store, props);
-      } catch (error) {
-        keys.status = keys.missing_fields ? 'NEEDS_INFO' : 'FAILED';
-        outcome = 'FAILED: ' + String(error.message || error).replace(/\s+/g, ' ').slice(0, 300) + ' @ ' + new Date().toISOString();
-        failures.push(number);
+      } else {
+        reason = 'Intake must be Act, use an allowlisted source and repo, and have a valid Link and [issue] title.';
+      }
+      let outcome;
+      if (reason) {
+        const prefix = 'FAILED: ' + reason + ' @ ';
+        if (row.outcome.startsWith(prefix) &&
+            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(row.outcome.slice(prefix.length)) &&
+            Object.entries(keys).every(([name, value]) => (cells[columns.indexOf(name)] ?? '') === value)) continue;
+        outcome = prefix + new Date().toISOString();
+      } else {
+        try {
+          outcome = intake(row, number, keys, receipts, store, props, repositories, deadline);
+        } catch (error) {
+          outcome = 'FAILED: ' + String(error.message || error).replace(/\s+/g, ' ').slice(0, 300) + ' @ ' + new Date().toISOString();
+          failures.push(number);
+        }
       }
       keys['Filing outcome'] = outcome;
       const current = sheet.getRange(number, 1, 1, cells.length).getValues()[0];
@@ -312,28 +334,36 @@ function scanPendingRows() {
         continue;
       }
       writeIntakeColumns(sheet, number, columns, keys);
+      if (isIssueUrl(outcome)) {
+        const marker = 'pending:' + keys.intake_id;
+        if (store.getProperty(marker)) {
+          SpreadsheetApp.flush();
+          store.deleteProperty(marker);
+        }
+      }
     }
     if (failures.length) throw new Error('Agent Ledger: check filing failures or rows changed during the scan: ' + failures.join(', '));
   });
 }
 
-function intake(row, number, keys, receipts, store, props) {
+function intake(row, number, keys, receipts, store, props, repositories, deadline) {
   const key = dedupKey(row);
   const [,, repo, title] = ISSUE_PREFIX.exec(row.note);
-  const hashMarker = HASH_MARKER + keys.dedupe_hash;
-  const createdMarker = 'created:' + key;
   const pendingMarker = 'pending:' + keys.intake_id;
   const prefix = 'https://github.com/' + OWNER + '/' + repo + '/issues/';
-  let url = [store.getProperty(hashMarker), store.getProperty(createdMarker), receipts.get(key)]
-    .find(candidate => candidate && candidate.startsWith(prefix) && isIssueUrl(candidate));
-  let token;
+  const idMarker = 'intake-id: ' + keys.intake_id;
+  const keyMarker = 'ledger-key: ' + key;
+  let url = receipts.get(idMarker) || receipts.get(keyMarker + ':' + repo);
+  const repoPath = '/repos/' + OWNER + '/' + encodeURIComponent(repo);
   if (!url) {
-    token = installationToken(props, repo);
-    url = findLedgerIssue(repo, key, keys.intake_id, token);
+    if (!repositories.has(repo)) repositories.set(repo, {token: installationToken(props, repo)});
+    const connection = repositories.get(repo);
+    if (!connection.issues) connection.issues = ledgerIssueReceipts(repoPath, connection.token, deadline);
+    url = connection.issues.get(keyMarker) || connection.issues.get(idMarker);
   }
   if (url) {
-    store.setProperty(hashMarker, url);
-    store.deleteProperty(pendingMarker);
+    receipts.set(idMarker, url);
+    receipts.set(keyMarker + ':' + repo, url);
     keys.status = 'DUPLICATE';
     return url;
   }
@@ -341,7 +371,7 @@ function intake(row, number, keys, receipts, store, props) {
     throw new Error('Prior GitHub create was not confirmed; waiting to recover the issue without re-filing.');
   }
 
-  const repoPath = '/repos/' + OWNER + '/' + encodeURIComponent(repo);
+  const {token} = repositories.get(repo);
   for (const [name, color] of Object.entries(LABELS)) {
     if (github(repoPath + '/labels/' + name, token, undefined, true) === null) {
       github(repoPath + '/labels', token, {name, color});
@@ -362,29 +392,30 @@ function intake(row, number, keys, receipts, store, props) {
   if (!isIssueUrl(issue.html_url) || !issue.html_url.startsWith(prefix)) {
     throw new Error('GitHub create returned no valid target issue URL.');
   }
-  store.setProperty(hashMarker, issue.html_url);
-  store.setProperty(createdMarker, issue.html_url);
-  store.deleteProperty(pendingMarker);
+  receipts.set(idMarker, issue.html_url);
+  receipts.set(keyMarker + ':' + repo, issue.html_url);
   keys.status = 'FILED';
   return issue.html_url;
 }
 
-function findLedgerIssue(repo, key, id, token) {
-  for (const marker of ['ledger-key: ' + key, 'intake-id: ' + id]) {
-    const query = 'repo:' + OWNER + '/' + repo + ' is:issue in:body "' + marker + '"';
-    const path = '/search/issues?q=' + encodeURIComponent(query) + '&per_page=100&page=';
-    let seen = 0;
-    for (let page = 1; page <= 10; page++) {
-      const search = github(path + page, token);
-      const issue = search.items.find(item => (item.body || '').split(/\r?\n/).includes(marker));
-      if (issue && isIssueUrl(issue.html_url)) return issue.html_url;
-      if (search.incomplete_results) throw new Error('GitHub issue search did not complete; no issue created.');
-      seen += search.items.length;
-      if (seen >= search.total_count) break;
-      if (!search.items.length || page === 10) throw new Error('GitHub issue search did not complete; no issue created.');
+function ledgerIssueReceipts(repoPath, token, deadline) {
+  const receipts = new Map();
+  const path = repoPath + '/issues?labels=ledger-intake&state=all&per_page=100&page=';
+  const urlPrefix = 'https://github.com' + repoPath.slice('/repos'.length) + '/issues/';
+  for (let page = 1; ; page++) {
+    if (Date.now() >= deadline) throw new Error('Agent Ledger: issue list exceeded the scan time limit; no issue created.');
+    const issues = github(path + page, token);
+    if (!Array.isArray(issues)) throw new Error('Agent Ledger: GitHub did not return an issue list; no issue created.');
+    for (const issue of issues) {
+      if (issue.pull_request || !isIssueUrl(issue.html_url) || !issue.html_url.startsWith(urlPrefix)) continue;
+      for (const line of (issue.body || '').split(/\r?\n/)) {
+        if (/^(?:ledger-key: [a-f0-9]{16}|intake-id: ledger-intake-[a-f0-9]{24})$/.test(line) && !receipts.has(line)) {
+          receipts.set(line, issue.html_url);
+        }
+      }
     }
+    if (issues.length < 100) return receipts;
   }
-  return null;
 }
 
 function issueBody(row, key, rowNumber, id) {

@@ -78,32 +78,35 @@ describe('Agent Ledger dedup keys', () => {
   });
 });
 
-describe('Agent Ledger issue search', () => {
-  function lookup(bodiesByPage: (string | null)[][], key: string) {
-    const { findLedgerIssue } = runInNewContext(source + '\n({ findLedgerIssue });', {
+describe('Agent Ledger issue listing', () => {
+  const key = 'ledger-key: abcdef0123456789';
+  function lookup(bodiesByPage: (string | null)[][]) {
+    const { ledgerIssueReceipts } = runInNewContext(source + '\n({ ledgerIssueReceipts });', {
       UrlFetchApp: {
         fetch(url: string) {
-          const page = Number(new URL(url).searchParams.get('page'));
+          const endpoint = new URL(url);
+          expect(endpoint.pathname).toBe('/repos/arii/remote-server/issues');
+          expect(endpoint.searchParams.get('labels')).toBe('ledger-intake');
+          expect(endpoint.searchParams.get('state')).toBe('all');
+          const page = Number(endpoint.searchParams.get('page'));
           return {
             getResponseCode: () => 200,
-            getContentText: () => JSON.stringify({
-              total_count: bodiesByPage.flat().length,
-              incomplete_results: false,
-              items: bodiesByPage[page - 1].map(body => ({ body, html_url: 'https://github.com/arii/remote-server/issues/1' })),
-            }),
+            getContentText: () => JSON.stringify(
+              bodiesByPage[page - 1].map(body => ({ body, html_url: 'https://github.com/arii/remote-server/issues/1' })),
+            ),
           };
         },
       },
-    }) as { findLedgerIssue: (repo: string, key: string, id: string, token: string) => string | null };
-    return findLedgerIssue('remote-server', key, 'id', 'test-token');
+    }) as { ledgerIssueReceipts: (repoPath: string, token: string, deadline: number) => Map<string, string> };
+    return ledgerIssueReceipts('/repos/arii/remote-server', 'test-token', Date.now() + 1_000).get(key);
   }
 
   it('ignores case-insensitive hits and marker substrings', () => {
-    expect(lookup([[null, 'ledger-key: ABC', 'ledger-key: abc-extra']], 'abc')).toBeNull();
+    expect(lookup([[null, key.toUpperCase(), key + '-extra']])).toBeUndefined();
   });
 
   it('finds the exact marker on a later page', () => {
-    expect(lookup([['ledger-key: ABC'], ['Details\r\nledger-key: abc\r\nMore details']], 'abc')).toBe('https://github.com/arii/remote-server/issues/1');
+    expect(lookup([Array<null>(100).fill(null), ['Details\r\n' + key + '\r\nMore details']])).toBe('https://github.com/arii/remote-server/issues/1');
   });
 });
 
@@ -146,6 +149,7 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
   const complete = (title: string) => row.note.replace('Check queue', title);
 
   function setup(overrides = {}, lockFree = true, corruptArchive: 'value' | 'format' | null = null) {
+    const writeValues = vi.fn();
     function tab(name: string, grid: string[][]) {
       const formats: string[][] = [];
       const sheet = {
@@ -176,7 +180,10 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
             getSheet: () => sheet,
             getValues: () => read(grid, ''),
             getNumberFormats: () => read(formats, 'General'),
-            setValues: (values: string[][]) => write(grid, values),
+            setValues: (values: string[][]) => {
+              writeValues(name, r, c);
+              write(grid, values);
+            },
             setNumberFormats: (values: string[][]) => write(formats, values),
             copyTo(destination: { setValues: (values: string[][]) => void; setNumberFormats: (values: string[][]) => void }, type: string) {
               const isFormat = type === 'PASTE_FORMAT';
@@ -198,13 +205,15 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     const sheet = tab('Form Responses 1', grid);
     const sheets = new Map([['Form Responses 1', sheet], ['Archive', tab('Archive', archive)]]);
     const stored = new Map<string, string>();
+    const mintToken = vi.fn((_props: unknown, _repo: string) => 'fixture-token');
     const request = vi.fn((path: string, _token: string, _payload?: unknown): unknown => {
-      if (path.startsWith('/search/')) return { items: [], total_count: 0 };
+      if (path.includes('/issues?')) return [];
       return path.endsWith('/issues') ? { html_url: issueUrl } : {};
     });
     const releaseLock = vi.fn();
-    const api = runInNewContext(source + '\ninstallationToken = () => "fixture-token"; github = request; ({ onFormSubmit, scanPendingRows, archiveNonIntakeRows, setupBookkeeping });', {
+    const api = runInNewContext(source + '\ninstallationToken = mintToken; github = request; ({ onFormSubmit, scanPendingRows, archiveNonIntakeRows, setupBookkeeping });', {
       ...context,
+      mintToken,
       request,
       PropertiesService: { getScriptProperties: () => ({
         getProperty: (key: string) => stored.get(key),
@@ -234,7 +243,7 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     };
     const cells = (number: number) => Object.fromEntries(grid[0].map((name, i) => [name, grid[number - 1][i]]));
     const issues = () => request.mock.calls.filter(([path]) => path.endsWith('/issues'));
-    return { ...api, grid, archive, sheet, archiveSheet: sheets.get('Archive')!, bookkeeping, stored, request, releaseLock, append, submit, cells, issues };
+    return { ...api, grid, archive, sheet, archiveSheet: sheets.get('Archive')!, bookkeeping, stored, request, releaseLock, append, submit, cells, issues, mintToken, writeValues };
   }
 
   it('files Form and direct intakes with the expected issue body and no dispatch label', () => {
@@ -267,6 +276,19 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     expect(h.cells(2).status).toBe('FILED');
     expect(h.cells(3).status).toBe('FILED');
     expect(h.cells(4)).toMatchObject({ status: 'DUPLICATE', 'Filing outcome': issueUrl });
+  });
+
+  it('reuses repo tokens, dedupes in the same scan, and writes no permanent properties', () => {
+    const h = setup();
+    h.append(row.note);
+    h.append(complete('Second'));
+    h.append(row.note);
+    h.scanPendingRows();
+    expect(h.mintToken.mock.calls.map(([, repo]) => repo)).toEqual(['remote-server']);
+    expect(h.request.mock.calls.filter(([path]) => path.includes('/issues?'))).toHaveLength(1);
+    expect(h.issues()).toHaveLength(2);
+    expect(h.cells(4)).toMatchObject({ status: 'DUPLICATE', 'Filing outcome': issueUrl });
+    expect(h.stored.size).toBe(0);
   });
 
   it('creates bookkeeping and archives only non-intake rows, recovering a legacy Done receipt after the clear', () => {
@@ -337,25 +359,46 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     const h = setup();
     h.append(row.note);
     let createdBody = '';
-    let indexed = false;
+    let listed = false;
     h.request.mockImplementation((path, _token, payload) => {
       if (path.endsWith('/issues')) {
         createdBody = (payload as { body: string }).body;
         throw Object.assign(new Error('GitHub returned HTTP 500'), { httpStatus: 500 });
       }
-      if (path.startsWith('/search/')) return indexed
-        ? { items: [{ body: createdBody, html_url: issueUrl }], total_count: 1 }
-        : { items: [], total_count: 0 };
+      if (path.includes('/issues?')) return listed ? [{ body: createdBody, html_url: issueUrl }] : [];
       return {};
     });
     expect(() => h.scanPendingRows()).toThrow();
     expect(h.cells(2)['Filing outcome']).toContain('FAILED: GitHub returned HTTP 500');
+    expect([...h.stored.keys()]).toEqual([expect.stringMatching(/^pending:/)]);
     expect(() => h.scanPendingRows()).toThrow();
     expect(h.cells(2)['Filing outcome']).toContain('waiting to recover');
-    indexed = true;
+    listed = true;
     h.scanPendingRows();
     expect(h.cells(2)['Filing outcome']).toBe(issueUrl);
     expect(h.issues()).toHaveLength(1);
+    expect(h.stored.size).toBe(0);
+  });
+
+  it('keeps the pending marker when GitHub creates the issue but the intake row changes before receipt write-back', () => {
+    const h = setup();
+    h.append(row.note);
+    let body = '';
+    h.request.mockImplementation((path, _token, payload) => {
+      if (path.endsWith('/issues')) {
+        body = (payload as { body: string }).body;
+        h.grid[1][3] += '\nMore details';
+        return { html_url: issueUrl };
+      }
+      if (path.includes('/issues?')) return body ? [{ body, html_url: issueUrl }] : [];
+      return {};
+    });
+    expect(() => h.scanPendingRows()).toThrow('rows changed');
+    expect([...h.stored.keys()]).toEqual([expect.stringMatching(/^pending:/)]);
+    h.scanPendingRows();
+    expect(h.cells(2)['Filing outcome']).toBe(issueUrl);
+    expect(h.issues()).toHaveLength(1);
+    expect(h.stored.size).toBe(0);
   });
 
   it.each([
@@ -365,13 +408,28 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
   ])('shows missing %s, then files a corrected intake', (field, value) => {
     const h = setup();
     h.append(row.note.replace(value, ' '));
-    expect(() => h.scanPendingRows()).toThrow();
+    expect(() => h.scanPendingRows()).not.toThrow();
     expect(h.cells(2)['Filing outcome']).toContain('Missing required task field: ' + field);
     expect(h.cells(2).status).toBe('NEEDS_INFO');
     expect(h.issues()).toHaveLength(0);
     h.grid[1][3] = row.note;
     h.scanPendingRows();
     expect(h.cells(2)['Filing outcome']).toBe(issueUrl);
+  });
+
+  it('completes successfully and performs no writes for unchanged stamped rejections', () => {
+    const h = setup();
+    h.append(row.note.replace('No new panels.', ''));
+    h.append(row.note, 'Needs Okay');
+    h.scanPendingRows();
+    expect(h.cells(2)).toMatchObject({ status: 'NEEDS_INFO' });
+    expect(h.cells(3)).toMatchObject({ status: 'FAILED' });
+    const original = structuredClone(h.grid);
+    h.writeValues.mockClear();
+    expect(() => h.scanPendingRows()).not.toThrow();
+    expect(h.writeValues).not.toHaveBeenCalled();
+    expect(h.issues()).toHaveLength(0);
+    expect(h.grid).toEqual(original);
   });
 
   it('accepts owner-prefixed CRLF entries while fencing embedded Markdown', () => {
