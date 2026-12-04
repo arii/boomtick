@@ -180,6 +180,7 @@ def generate_report():
         severity_map = {"High": 0, "Medium": 1, "Low": 2}
         findings.sort(key=lambda x: severity_map.get(x["severity"], 3))
 
+        used_slugs = set()
         for f in findings:
             report_lines.append(f"### {f['title']}")
             report_lines.append(f"- **Category:** {f['category']}")
@@ -197,7 +198,13 @@ def generate_report():
                 .replace(")", "")
                 .replace(":", "")
             )
-            issue_slug = f"{f['category']}-{safe_title}".lower().replace(" ", "-")
+            base_slug = f"{f['category']}-{safe_title}".lower().replace(" ", "-")
+            issue_slug = base_slug
+            suffix = 2
+            while issue_slug in used_slugs:
+                issue_slug = f"{base_slug}-{suffix}"
+                suffix += 1
+            used_slugs.add(issue_slug)
             issue_path = os.path.join(issues_dir, f"{issue_slug}.md")
             with open(issue_path, "w", encoding="utf-8") as issue_file:
                 issue_file.write(f"## Problem\n{f['title']}\n\n")
