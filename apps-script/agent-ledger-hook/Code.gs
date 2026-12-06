@@ -273,12 +273,15 @@ function onFormSubmit(e) {
   if (!e || !e.range || !e.namedValues) {
     throw new Error('Install onFormSubmit as a spreadsheet form-submit trigger.');
   }
-  if (e.range.getSheet().getName() === RESPONSE_TAB) scanPendingRows();
+  if (e.range.getSheet().getName() === RESPONSE_TAB) return scanPendingRows();
 }
 
 function withLedgerLock(run) {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(LOCK_WAIT_MS)) throw new Error('Agent Ledger: another run holds the lock; next scan will retry.');
+  if (!lock.tryLock(LOCK_WAIT_MS)) {
+    console.info('Agent Ledger: another run holds the lock; next scan will retry.');
+    return 'busy';
+  }
   try {
     return run();
   } finally {
@@ -432,7 +435,7 @@ function annotateInbox(inbox, receipts) {
 function scanPendingRows() {
   const deadline = Date.now() + 4 * 60 * 1000;
   const store = PropertiesService.getScriptProperties();
-  withLedgerLock(() => {
+  return withLedgerLock(() => {
     const props = store.getProperties();
     requireAllowlists(props);
     const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();

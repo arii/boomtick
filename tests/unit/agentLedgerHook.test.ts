@@ -236,16 +236,16 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
         },
       }) },
     }) as {
-      onFormSubmit: (event: object) => void;
-      scanPendingRows: () => void;
-      archiveNonIntakeRows: () => number;
-      archiveProcessedIntakeRows: () => number;
-      setupBookkeeping: () => void;
+      onFormSubmit: (event: object) => string | undefined;
+      scanPendingRows: () => string | undefined;
+      archiveNonIntakeRows: () => number | string;
+      archiveProcessedIntakeRows: () => number | string;
+      setupBookkeeping: () => string | undefined;
     };
     const append = (note: string, status = 'Act', link = '') => grid.push(['2026-12-03', '', row.source, note, status, link]);
     const submit = (note: string) => {
       append(note);
-      api.onFormSubmit({ namedValues: {}, range: sheet.getRange(grid.length, 1) });
+      return api.onFormSubmit({ namedValues: {}, range: sheet.getRange(grid.length, 1) });
     };
     const cells = (number: number) => Object.fromEntries(grid[0].map((name, i) => [name, grid[number - 1][i]]));
     const issues = () => request.mock.calls.filter(([path]) => path.endsWith('/issues'));
@@ -545,9 +545,10 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     expect(h.issues()).toHaveLength(0);
   });
 
-  it('leaves the sheet for the next scan when a concurrent run holds the lock', () => {
+  it('returns busy quietly and leaves the sheet for the next scan when a concurrent run holds the lock', () => {
     const h = setup({}, false);
-    expect(() => h.submit(row.note)).toThrow('another run holds the lock');
+    expect(h.submit(row.note)).toBe('busy');
+    expect(h.scanPendingRows()).toBe('busy');
     expect(h.grid[0]).toEqual(headers);
     expect(h.issues()).toHaveLength(0);
     expect(h.releaseLock).not.toHaveBeenCalled();
