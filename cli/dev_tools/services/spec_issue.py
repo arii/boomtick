@@ -152,12 +152,27 @@ SCOPE_HEADING = "## Agent scope"
 VALIDATION_HEADING = "## Validation"
 
 
+_LEDGER_SECTION_ALIASES = {
+    "problem": ("problem statement",),
+    "expected behavior": ("goal",),
+    "out of scope": ("scope",),
+    "done when": ("definition of done", "goal"),
+}
+
+
 def _headers(body):
     found = set()
     for line in (body or "").splitlines():
-        match = re.match(r"^#{1,3}\s+(.+?)\s*$", line.strip())
+        stripped = line.strip()
+        match = re.match(r"^#{1,3}\s+(.+?)\s*$", stripped)
         if match:
             found.add(match.group(1).strip().lower())
+            continue
+        label_match = re.match(r"^([A-Za-z][A-Za-z ]+?)\s*:", stripped)
+        if label_match:
+            label = label_match.group(1).strip().lower()
+            for alias in _LEDGER_SECTION_ALIASES.get(label, ()):
+                found.add(alias)
     return found
 
 

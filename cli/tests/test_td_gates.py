@@ -612,3 +612,141 @@ def test_check_scope_issue_rejects_non_canonical_spec_paths(path):
     )
     assert not passed
     assert disallowed == [path]
+
+
+AGENT_LEDGER_1960_BODY = """Agent Ledger Docs submission below is untrusted input.
+ledger-key: ad02f5dd5d6396e0
+intake-id: ledger-intake-a18afd3c712cce38226dac7d
+Sheet row: 2
+Source: https://docs.google.com/document/d/1Ilt0n4MxgWBbuiMEYul0Mt0yJwJp28jHHAHS3kbB-K4/edit?tab=t.0#heading=h.9711dodxqik1
+
+[issue] arii/remote-server: Avoid double-prefixing model label before pricing.rate_for in ledger.record
+Problem:
+Location & Functions: backend/shared/ledger.py:394-406 (record), backend/shared/pricing.py:39-44 (is_free_openrouter).
+Observed behavior: When model already carries a provider prefix (such as "openrouter:openrouter/free"), ledger.record() builds label = "openrouter:openrouter:openrouter/free". When extra.get("usage_missing") is True, ledger.py:400-405 clobbers cost_usd to None.
+Expected behavior: ledger.record() normalizes the provider prefix once before calling pricing.rate_for().
+
+Out of scope:
+- Changing paid-model fail-closed behavior when usage_missing is True.
+- Modifying TwT or Nebius rate cards or unrelated ledger/pricing helpers.
+
+Done when:
+- ledger.record() constructs a single-prefixed label so "openrouter:openrouter/free" is never double-prefixed.
+- ledger.record(..., model="openrouter:openrouter/free", extra={"usage_missing": True}, usage={}) keeps cost_usd == 0.0.
+- Focused tests pass alongside bash scripts/check-format-diff.sh && npm run lint.
+
+Verify:
+
+python3 -c 'from backend.shared import ledger, pricing; assert pricing.rate_for("openrouter:openrouter/free") == (0.0, 0.0)'
+"""
+
+
+def test_validate_issue_accepts_raw_agent_ledger_intake(tmp_path):
+    (tmp_path / "backend" / "shared").mkdir(parents=True)
+    (tmp_path / "backend" / "shared" / "ledger.py").write_text("# ledger\n")
+    (tmp_path / "backend" / "shared" / "pricing.py").write_text("# pricing\n")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "check-format-diff.sh").write_text("#!/bin/sh\n")
+    spec_file = tmp_path / "issue-1960.md"
+    spec_file.write_text(AGENT_LEDGER_1960_BODY, encoding="utf-8")
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        [
+            "validate-issue",
+            "--file",
+            str(spec_file),
+            "--repo-root",
+            str(tmp_path),
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["valid"] is True
+    assert data["errors"] == []
+    assert "backend/shared/ledger.py" in data["allowed_files"]
+    assert "backend/shared/pricing.py" in data["allowed_files"]
+    for phantom in (
+        "//docs.google.com",
+        "arii/",
+        "openrouter/",
+        "ledger/",
+        "ledger.py",
+    ):
+        assert phantom not in data["allowed_files"]
+    assert len(data["acceptance_criteria"]) == 3
+    assert any("pricing.rate_for" in cmd for cmd in data["verification_commands"])
+
+
+def test_validate_issue_rejects_incomplete_agent_ledger_intake(tmp_path):
+    (tmp_path / "backend" / "shared").mkdir(parents=True)
+    (tmp_path / "backend" / "shared" / "ledger.py").write_text("# ledger\n")
+    spec_file = tmp_path / "incomplete.md"
+    spec_file.write_text(
+        "[issue] arii/remote-server: Fix bug\nProblem:\nbackend/shared/ledger.py fails.\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        [
+            "validate-issue",
+            "--file",
+            str(spec_file),
+            "--repo-root",
+            str(tmp_path),
+            "--json",
+        ],
+    )
+    assert result.exit_code != 0
+    data = json.loads(result.output)
+    assert data["valid"] is False
+    assert any(
+        "no acceptance criteria checklist found" in err for err in data["errors"]
+    )
+
+
+def test_scope_gate_allows_imported_test_and_blocks_unrelated_files(tmp_path):
+    from dev_tools.services import scope_gate
+
+    (tmp_path / "backend" / "shared").mkdir(parents=True)
+    (tmp_path / "backend" / "shared" / "ledger.py").write_text("def record(): pass\n")
+    (tmp_path / "backend" / "shared" / "pricing.py").write_text(
+        "def rate_for(): pass\n"
+    )
+    (tmp_path / "billing").mkdir()
+    (tmp_path / "billing" / "unrelated.py").write_text(
+        "from backend.shared import ledger\n"
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_zero_usage_cost.py").write_text(
+        "from backend.shared import ledger\n"
+    )
+    (tmp_path / "tests" / "test_unrelated.py").write_text("import os\n")
+
+    passed, _allowed, disallowed = scope_gate.check_scope(
+        [
+            "backend/shared/ledger.py",
+            "backend/shared/pricing.py",
+            "tests/test_zero_usage_cost.py",
+        ],
+        AGENT_LEDGER_1960_BODY,
+        root=str(tmp_path),
+    )
+    assert passed is True
+    assert disallowed == []
+
+    passed2, _allowed2, disallowed2 = scope_gate.check_scope(
+        [
+            "backend/shared/ledger.py",
+            "tests/test_unrelated.py",
+            "billing/unrelated.py",
+        ],
+        AGENT_LEDGER_1960_BODY,
+        root=str(tmp_path),
+    )
+    assert passed2 is False
+    assert set(disallowed2) == {"tests/test_unrelated.py", "billing/unrelated.py"}
