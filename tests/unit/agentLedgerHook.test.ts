@@ -213,12 +213,15 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
       return path.endsWith('/issues') ? { html_url: issueUrl } : {};
     });
     const releaseLock = vi.fn();
+    const flush = vi.fn();
+    const info = vi.fn();
     const getDoc = vi.fn();
     const updateDoc = vi.fn();
     const api = runInNewContext(source + '\ninstallationToken = mintToken; github = request; ({ onFormSubmit, scanPendingRows, archiveNonIntakeRows, archiveProcessedIntakeRows, setupBookkeeping });', {
       ...context,
       mintToken,
       request,
+      console: { info },
       Docs: { Documents: { get: getDoc, batchUpdate: updateDoc } },
       PropertiesService: { getScriptProperties: () => ({
         getProperty: (key: string) => stored.get(key),
@@ -227,7 +230,7 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
         getProperties: () => ({ ...props, ...overrides }),
       }) },
       LockService: { getScriptLock: () => ({ tryLock: () => lockFree, releaseLock }) },
-      SpreadsheetApp: { CopyPasteType: { PASTE_FORMAT: 'PASTE_FORMAT', PASTE_VALUES: 'PASTE_VALUES' }, flush: () => undefined, getActiveSpreadsheet: () => ({
+      SpreadsheetApp: { CopyPasteType: { PASTE_FORMAT: 'PASTE_FORMAT', PASTE_VALUES: 'PASTE_VALUES' }, flush, getActiveSpreadsheet: () => ({
         getSheetByName: (name: string) => sheets.get(name),
         insertSheet: (name: string) => {
           const created = tab(name, bookkeeping);
@@ -238,9 +241,9 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     }) as {
       onFormSubmit: (event: object) => string | undefined;
       scanPendingRows: () => string | undefined;
-      archiveNonIntakeRows: () => number | string;
-      archiveProcessedIntakeRows: () => number | string;
-      setupBookkeeping: () => string | undefined;
+      archiveNonIntakeRows: () => number;
+      archiveProcessedIntakeRows: () => number;
+      setupBookkeeping: () => void;
     };
     const append = (note: string, status = 'Act', link = '') => grid.push(['2026-12-03', '', row.source, note, status, link]);
     const submit = (note: string) => {
@@ -249,7 +252,7 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     };
     const cells = (number: number) => Object.fromEntries(grid[0].map((name, i) => [name, grid[number - 1][i]]));
     const issues = () => request.mock.calls.filter(([path]) => path.endsWith('/issues'));
-    return { ...api, grid, archive, sheet, archiveSheet: sheets.get('Archive')!, bookkeeping, stored, request, releaseLock, append, submit, cells, issues, mintToken, writeValues, getDoc, updateDoc };
+    return { ...api, grid, archive, sheet, archiveSheet: sheets.get('Archive')!, bookkeeping, stored, request, releaseLock, flush, info, append, submit, cells, issues, mintToken, writeValues, getDoc, updateDoc };
   }
 
   function inbox(...sections: { heading: string; body: string; annotation?: string }[]) {
@@ -545,12 +548,18 @@ describe('Agent Ledger sheet-to-GitHub integration', () => {
     expect(h.issues()).toHaveLength(0);
   });
 
-  it('returns busy quietly and leaves the sheet for the next scan when a concurrent run holds the lock', () => {
+  it('returns busy quietly on scan/form contention while keeping manual maintenance fail-loud', () => {
     const h = setup({}, false);
     expect(h.submit(row.note)).toBe('busy');
     expect(h.scanPendingRows()).toBe('busy');
+    expect(h.info).toHaveBeenCalledTimes(2);
+    expect(h.info).toHaveBeenCalledWith('Agent Ledger: another run holds the lock; next scan will retry.');
+    expect(() => h.setupBookkeeping()).toThrow('another run holds the lock');
+    expect(() => h.archiveNonIntakeRows()).toThrow('another run holds the lock');
+    expect(() => h.archiveProcessedIntakeRows()).toThrow('another run holds the lock');
     expect(h.grid[0]).toEqual(headers);
     expect(h.issues()).toHaveLength(0);
+    expect(h.flush).not.toHaveBeenCalled();
     expect(h.releaseLock).not.toHaveBeenCalled();
   });
 });

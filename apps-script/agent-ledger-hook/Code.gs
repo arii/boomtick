@@ -276,11 +276,14 @@ function onFormSubmit(e) {
   if (e.range.getSheet().getName() === RESPONSE_TAB) return scanPendingRows();
 }
 
-function withLedgerLock(run) {
+function withLedgerLock(run, quiet = false) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(LOCK_WAIT_MS)) {
-    console.info('Agent Ledger: another run holds the lock; next scan will retry.');
-    return 'busy';
+    if (quiet) {
+      console.info('Agent Ledger: another run holds the lock; next scan will retry.');
+      return 'busy';
+    }
+    throw new Error('Agent Ledger: another run holds the lock; retry after it finishes.');
   }
   try {
     return run();
@@ -499,7 +502,7 @@ function scanPendingRows() {
       annotateInbox(inbox, docReceipts(spreadsheet, readRows(sheet, RESPONSE_HEADERS)));
     }
     if (failures.length) throw new Error('Agent Ledger: check filing failures or rows changed during the scan: ' + failures.join(', '));
-  });
+  }, true);
 }
 
 function intake(row, number, keys, receipts, store, props, repositories, deadline) {
