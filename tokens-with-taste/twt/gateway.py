@@ -1239,7 +1239,7 @@ class Gateway:
                         "overload cooldown",
                         False,
                     )
-                if response.status_code == 410:
+                if response.status_code in MODEL_UNAVAILABLE_STATUSES:
                     self.store.retire_model(*key)
                 if response.status_code in MODEL_REFUSAL_STATUSES:
                     self.cool(

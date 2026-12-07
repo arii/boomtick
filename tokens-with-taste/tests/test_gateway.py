@@ -448,7 +448,7 @@ def test_fallback_does_not_leave_the_free_class(store, monkeypatch):
     )
 
     def handler(request):
-        return httpx.Response(404, json={"error": {"message": "gone"}})
+        return httpx.Response(403, json={"error": {"message": "forbidden"}})
 
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:

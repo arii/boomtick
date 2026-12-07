@@ -144,17 +144,18 @@ def output_cap(provider, row, metadata, reference, prices):
 
 
 def normalize(provider, row, prices, router):
-    if provider["id"] == "google":
-        row = {**row, "id": row["id"].removeprefix("models/")}
     model_id = row["id"]
+    lookup_id = (
+        model_id.removeprefix("models/") if provider["id"] == "google" else model_id
+    )
     prefix = provider["map_prefix"]
-    metadata = prices.get(f"{prefix}/{model_id}", {})
+    metadata = prices.get(f"{prefix}/{lookup_id}", {})
     if not metadata:
-        candidate = prices.get(model_id, {})
+        candidate = prices.get(lookup_id, {})
         if candidate.get("litellm_provider") == prefix:
             metadata = candidate
     # Cross-reference exact IDs only: suffix matching can attach another model's capabilities.
-    reference = row if provider["id"] == "openrouter" else router.get(model_id, {})
+    reference = row if provider["id"] == "openrouter" else router.get(lookup_id, {})
     params = reference.get("supported_parameters", [])
     mode = metadata.get("mode")
     architecture = reference.get("architecture", {})
@@ -378,19 +379,13 @@ async def sync(store, client=None, configuration=None):
                     )
                     continue
             if listed and provider["id"] != "google":
-                # Only a live provider listing can reinstate a model retired by an HTTP 410.
+                # Only a live provider listing can reinstate a model retired by HTTP 404/410.
                 store.unretire_models(provider["id"], [row["id"] for row in rows])
             retired = store.retired_models(provider["id"])
             models = [
                 normalize(provider, row, prices, router)
                 for row in rows
-                if (
-                    row["id"].removeprefix("models/")
-                    if provider["id"] == "google"
-                    else row["id"]
-                )
-                not in retired
-                and not row["id"].endswith(":batch")
+                if row["id"] not in retired and not row["id"].endswith(":batch")
             ]
             store.replace_models(provider["id"], models)
             messages.append(f"{provider['id']}: synced {len(models)} models")

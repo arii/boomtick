@@ -165,7 +165,7 @@ def test_google_sync_normalizes_listed_ids_for_tool_routing(store, monkeypatch):
 
     assert "google: synced 1 models" in asyncio.run(scenario())
     (synced,) = store.models()
-    assert synced["id"] == model
+    assert synced["id"] == f"models/{model}"
     assert (
         synced["free"] and synced["chat"] and synced["tools"] and synced["json_schema"]
     )
@@ -181,7 +181,7 @@ def test_google_sync_normalizes_listed_ids_for_tool_routing(store, monkeypatch):
         },
     )
     assert status == 200 and headers["X-Provider-Used"] == "google"
-    assert upstream == [model]
+    assert upstream == [f"models/{model}"]
 
 
 def test_cloudflare_static_models_sync(store, monkeypatch):
