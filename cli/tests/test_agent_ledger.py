@@ -311,3 +311,40 @@ def test_no_form_url_and_no_sheet_id_errors():
     )
     assert rc == 1
     assert "form URL or sheet ID required" in res["error"]
+
+
+def test_require_container_on_s5(monkeypatch):
+    """Ensure require_container_on_s5 refuses S5 host execution outside Docker."""
+
+    def fake_exists(existing):
+        return lambda p: p in existing
+
+    monkeypatch.delenv("S5_ALLOW_HOST_EXEC", raising=False)
+    monkeypatch.setattr(
+        agent_ledger.os.path,
+        "exists",
+        fake_exists({"/home/ari/remote-server/docker-compose.yml"}),
+    )
+    try:
+        agent_ledger.require_container_on_s5()
+        assert False, "expected SystemExit"
+    except SystemExit as e:
+        assert "remote-terminal-1" in str(e)
+
+    monkeypatch.setattr(
+        agent_ledger.os.path,
+        "exists",
+        fake_exists({"/.dockerenv", "/home/ari/remote-server/docker-compose.yml"}),
+    )
+    agent_ledger.require_container_on_s5()
+
+    monkeypatch.setattr(agent_ledger.os.path, "exists", fake_exists(set()))
+    agent_ledger.require_container_on_s5()
+
+    monkeypatch.setenv("S5_ALLOW_HOST_EXEC", "1")
+    monkeypatch.setattr(
+        agent_ledger.os.path,
+        "exists",
+        fake_exists({"/home/ari/remote-server/docker-compose.yml"}),
+    )
+    agent_ledger.require_container_on_s5()

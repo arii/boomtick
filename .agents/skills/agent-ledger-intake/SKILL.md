@@ -89,6 +89,10 @@ Add `--link "$LINK"` only when the task has a related HTTPS link.
   filing an actionable task.
 - Work outside the three repos, or anything needing Ariel's decision, goes in a `Needs Okay` or
   `Later` row without the `[issue]` prefix; it files nothing.
+- For S5 repositories, target `remote-terminal-1` container paths (`/srv/remote-server`,
+  `/srv/repos/<name>`) in `Target files:` and `Verify:` commands, never S5 host paths (`~/...`) or
+  host tool installs; when running `scripts/agent_ledger.py` on S5, execute it inside
+  `remote-terminal-1`.
 
 ## Claim and report existing work
 

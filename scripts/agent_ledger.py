@@ -26,6 +26,8 @@ other notes go to Bookkeeping. Only issue intakes can use the Form.
 Drive file named by AGENT_LEDGER_FILE_ID (fetched with AGENT_LEDGER_TOKEN), or
 a local JSONL copy passed with --store-file. Keys are exact; the snapshot lags
 live state by the export cadence.
+
+On S5, run inside the `remote-terminal-1` Docker container, never on the S5 host.
 """
 
 import argparse
@@ -327,7 +329,22 @@ def cmd_history(args):
     print(json.dumps({"key": args.key, "states": states}, indent=2))
 
 
+def require_container_on_s5():
+    """Fail loudly if invoked directly on the S5 host outside Docker."""
+    if (
+        not os.path.exists("/.dockerenv")
+        and os.path.exists("/home/ari/remote-server/docker-compose.yml")
+        and os.environ.get("S5_ALLOW_HOST_EXEC") != "1"
+    ):
+        raise SystemExit(
+            "Refusing to run on the S5 host outside Docker. "
+            "Run inside remote-terminal-1 instead: "
+            "docker exec remote-terminal-1 bash -c 'cd /srv/repos/boomtick && ...'"
+        )
+
+
 def main():
+    require_container_on_s5()
     ap = argparse.ArgumentParser(prog="agent_ledger.py")
     ap.add_argument(
         "--form-url", default=__import__("os").environ.get("AGENT_LEDGER_FORM_URL")

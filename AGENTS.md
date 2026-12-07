@@ -98,6 +98,7 @@ Config path: `~/.cursor/mcp.json` or `.cursor/mcp.json`
 - **Never modify generated artifacts directly.** Trace source files and rebuild.
 - **Run preflight checks (`td preflight`) before submitting PRs or finalizing changes.**
 - **One-step onboarding:** Run `./setup-agent.sh` to install dependencies, build the MCP server, register host configurations via `td mcp install --execute`, and pre-warm `.agent-context.json`.
+- **S5 Container-Only Execution:** On the S5 home server, all CLI coding agents (`agy`, `muse`, `kiro-cli`, `pi`, `copilot`, etc.) and all repository coding, worktrees, builds, tests, `td`, MCP, and Agent Ledger CLI commands MUST run exclusively inside the Docker container `remote-terminal-1` (defined in `arii/remote-server` `docker-compose.yml` / `terminal/Dockerfile`) under `/srv/remote-server` and `/srv/repos/<name>`. Never code, create worktrees, or install dev toolchains/CLIs on the S5 host (`/home/ari`); SSH to S5 is transport only, and missing host tools are never a blocker. Explicit host exceptions: `momentum-ws` and `claude` remain untouched on the host; `sf-promises` is temporarily permitted on the host only until its Archil FUSE mount works inside `remote-terminal-1`.
 
 ---
 
