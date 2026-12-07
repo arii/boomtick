@@ -177,14 +177,32 @@ def check_file_imports_target(importer_path: str, target_path: str, root=None) -
             if target_stem == "index" and target_dir == resolved:
                 return True
 
-    # Python relative/absolute module imports
+    # Python relative/absolute module imports (including `from pkg import a, b`)
     py_imports = re.findall(r"(?:from|import)\s+([\.\w]+)", content)
     for imp in py_imports:
         imp_parts = imp.lstrip(".").split(".")
         if imp_parts and imp_parts[-1] == target_stem:
             return True
+    for imported_list in re.findall(r"from\s+[\.\w]+\s+import\s+([^\n#;]+)", content):
+        for name in imported_list.split(","):
+            sym = name.strip().split(" as ", 1)[0].strip()
+            if sym == target_stem:
+                return True
 
     return False
+
+
+def is_test_importing_in_scope(
+    filepath: str, allowed_file_paths: set, root=None
+) -> bool:
+    """Allow an existing test file that directly imports an in-scope modified file."""
+    lower_path = filepath.lower()
+    if "test" not in lower_path and "spec" not in lower_path:
+        return False
+    return any(
+        check_file_imports_target(filepath, allowed_p, root)
+        for allowed_p in allowed_file_paths
+    )
 
 
 def is_refactor_extraction_heuristic(
@@ -320,6 +338,19 @@ def _is_phantom_dir_match(match: str) -> bool:
     return segments[0].lower() in STOP_WORDS
 
 
+def _strip_non_path_tokens(issue_text: str) -> str:
+    """Remove URLs, repo headers, and provider:model ids before path extraction."""
+    cleaned = re.sub(r"https?://[^\s)\]>'\"`]+", " ", issue_text)
+    cleaned = re.sub(r"\[issue\]\s+[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+:", " ", cleaned)
+    cleaned = re.sub(
+        r"\b[a-z0-9_-]+:[a-z0-9_.-]+/[a-z0-9_.:-]+",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    return cleaned
+
+
 def extract_mentions(issue_text):
     """File/dir mentions per the CI gate's regexes (original-case sets).
 
@@ -331,7 +362,7 @@ def extract_mentions(issue_text):
     (``os.path.isfile``), bare ``word/`` fragments, and single-letter
     paths never become scope entries. check_scope itself is unchanged.
     """
-    issue_text = issue_text or ""
+    issue_text = _strip_non_path_tokens(issue_text or "")
     # Extract everything that looks like a file name, file path, or directory path
     path_regex = r"[a-zA-Z0-9_\-\./]+\.[a-zA-Z0-9]+"
     mentioned_files = {
@@ -472,6 +503,14 @@ def check_scope(changed_files, issue_text, root=None, *, issue=None):
                     filepath,
                     "Extracted helper module imported by/importing in-scope module",
                 )
+            )
+            allowed_file_paths.add(filepath)
+            continue
+
+        # 3. Existing test file directly importing an in-scope module
+        if is_test_importing_in_scope(filepath, allowed_file_paths, root):
+            allowed_files.append(
+                (filepath, "Test file directly importing an in-scope module")
             )
             allowed_file_paths.add(filepath)
             continue

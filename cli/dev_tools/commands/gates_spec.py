@@ -70,18 +70,57 @@ def _spec_backtick_paths(body, *headings):
     return paths
 
 
+def _ledger_section_lines(body, *labels):
+    """Lines under an Agent Ledger top-level `Label:` section."""
+    wanted = {label.lower() for label in labels}
+    capture = False
+    lines = []
+    for line in (body or "").splitlines():
+        stripped = line.strip()
+        if re.match(r"^#{1,3}\s+", stripped):
+            if capture:
+                break
+            continue
+        label_match = re.match(r"^([A-Za-z][A-Za-z ]+?)\s*:\s*(.*)$", stripped)
+        if label_match and not stripped.startswith(("-", "*", "http")):
+            name = label_match.group(1).strip().lower()
+            if name in (
+                "problem",
+                "out of scope",
+                "done when",
+                "context",
+                "steps",
+                "verify",
+            ):
+                if capture:
+                    break
+                capture = name in wanted
+                rest = label_match.group(2).strip()
+                if capture and rest:
+                    lines.append(rest)
+                continue
+        if capture:
+            lines.append(line)
+    return lines
+
+
 def _spec_checklist_items(body):
-    """Checkbox acceptance criteria lines in document order."""
+    """Checkbox acceptance criteria lines, or Done when bullets in Agent Ledger issues."""
     items = []
     for line in (body or "").splitlines():
         match = re.match(r"^\s*[-*]\s+\[[\sxX]\]\s+(.+?)\s*$", line)
         if match:
             items.append(match.group(1))
+    if not items:
+        for line in _ledger_section_lines(body, "done when"):
+            match = re.match(r"^\s*[-*]\s+(.+?)\s*$", line)
+            if match:
+                items.append(match.group(1))
     return items
 
 
 def _spec_fenced_commands(body):
-    """Bash commands from fenced blocks in the Verification section."""
+    """Bash commands from fenced blocks in Verification, or Verify: lines in Agent Ledger issues."""
     lines = _spec_section_lines(
         body, "verification", "verification commands", "validation"
     )
@@ -94,6 +133,11 @@ def _spec_fenced_commands(body):
             continue
         if in_fence and stripped and not stripped.startswith("#"):
             commands.append(stripped)
+    if not commands:
+        for line in _ledger_section_lines(body, "verify"):
+            stripped = line.strip()
+            if stripped and not stripped.startswith(("```", "#")):
+                commands.append(stripped)
     return commands
 
 
@@ -159,9 +203,7 @@ def validate_issue_spec(ctx, file, repo_root):
                 actual.add(
                     os.path.relpath(os.path.join(dirpath, filename), root).lower()
                 )
-        allowed_files = [
-            item["path"] for item in scope if item["path"] not in forbidden_lower
-        ]
+        allowed_files = []
         acceptance_criteria = _spec_checklist_items(body)
         verification_commands = _spec_fenced_commands(body)
         if not verification_commands:
@@ -169,14 +211,36 @@ def validate_issue_spec(ctx, file, repo_root):
         errors = []
         for header in missing:
             errors.append(f"missing required section: {header}")
+        resolved_basenames = {
+            os.path.basename(item["path"]).lower()
+            for item in scope
+            if item["kind"] == "file" and item["path"].lower() in actual
+        }
+        has_in_checkout_file = bool(resolved_basenames)
         for item in scope:
             if item["path"] in forbidden_lower:
                 continue
             if item["kind"] == "dir":
                 if item["path"].strip("/").lower() in actual_dirs:
+                    allowed_files.append(item["path"])
+                    continue
+                # Prose slash pairs (e.g. "ledger/pricing", "arii/remote-server")
+                # produce single-segment `word/` hits when real checkout paths exist;
+                # only flag them when explicitly backtick-quoted or no checkout paths exist.
+                clean_dir = item["path"].strip("/")
+                if (
+                    has_in_checkout_file
+                    and "/" not in clean_dir
+                    and f"`{item['path']}`" not in body
+                    and f"`{clean_dir}/`" not in body
+                ):
                     continue
             elif item["path"].lower() in actual:
+                allowed_files.append(item["path"])
                 continue
+            elif "/" not in item["path"] and item["path"].lower() in resolved_basenames:
+                continue
+            allowed_files.append(item["path"])
             # A command mention never excuses a missing file: only a
             # same-line (CREATE) marking (or real checkout existence)
             # clears the error.
