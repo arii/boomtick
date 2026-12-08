@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { BoomtickMCPServer } from "./server.js";
+import { MCP_TOOLS } from "./definitions.js";
 import { config } from "../config.js";
 import fs from "fs/promises";
 import * as repoContextModule from "../tools/repo.context.js";
@@ -347,6 +348,18 @@ describe("BoomtickMCPServer", () => {
       ]);
     });
 
+    it("publishes no schema definitions or references in tool inputs", () => {
+      for (const { name, inputSchema } of MCP_TOOLS) {
+        const keys: string[] = [];
+        JSON.stringify(inputSchema, (key, value: unknown) => {
+          keys.push(key);
+          return value;
+        });
+        expect(keys, name).not.toContain("$defs");
+        expect(keys, name).not.toContain("$ref");
+      }
+    });
+
     it("should ensure all tools have typed outputSchema and none are empty or untyped DEFAULT_OUTPUT_SCHEMA", async () => {
       const handler = requestHandlers.get("tools/list");
       const result = await handler!({ method: "tools/list" });
@@ -387,6 +400,41 @@ describe("BoomtickMCPServer", () => {
         params: { name: "github_pr", arguments: { prNumber: 123, include: ["reviews"] } },
       });
       expect(res.structuredContent).toEqual({ pr: { number: 123 }, reviews: [] });
+    });
+
+    it("runs echo with flat workflow inputs", async () => {
+      const handler = requestHandlers.get("tools/call");
+      const res = await handler!({
+        method: "tools/call",
+        params: { name: "run_workflow", arguments: { workflow: "echo", message: "hello", repeat: 2 } },
+      });
+      expect(res.structuredContent).toMatchObject({
+        status: "success",
+        workflow: "echo",
+        result: { echoed: "hello", repeat: 2 },
+      });
+    });
+
+    it("rejects the old nested workflow input", async () => {
+      const handler = requestHandlers.get("tools/call");
+      const res = await handler!({
+        method: "tools/call",
+        params: { name: "run_workflow", arguments: { workflow: "echo", input: { message: "hello" } } },
+      });
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toContain("Unrecognized key");
+    });
+
+    it("rejects arguments for the wrong workflow", async () => {
+      const handler = requestHandlers.get("tools/call");
+      const res = await handler!({
+        method: "tools/call",
+        params: { name: "run_workflow", arguments: { workflow: "echo", message: "hello", text: "wrong field" } },
+      });
+      expect(res.structuredContent).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("text is for structured_extract"),
+      });
     });
 
     it("should return not-found for pruned legacy tools", async () => {

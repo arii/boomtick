@@ -2,9 +2,7 @@ import { z } from "zod";
 import { AttemptRecord, ProviderChainExhaustedError, WorkflowValidationError } from "./errors.js";
 import { invokeWorkflow, formatZodIssues, validateWorkflowInput, WorkflowRegistry } from "./registry.js";
 
-// Mirrors RunWorkflowInput in the generated MCP contract (mcp/src/tools/contract.ts).
-// The gateway re-validates so it stays usable standalone and so malformed
-// requests are rejected even if a caller skips the MCP schema parse.
+// Standalone gateway envelope; the MCP handler maps flat tool arguments into it.
 const gatewayInputSchema = z.object({
   workflow: z.string().min(1, "workflow id is required"),
   input: z.record(z.string(), z.any()).optional(),

@@ -2,7 +2,7 @@
 import re
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .base import CamelCaseModel
 
@@ -167,14 +167,6 @@ class RepoTestResponse(CamelCaseModel):
     results: List[Dict[str, Any]] = Field(default_factory=list)
 
 
-class GithubPrSearch(CamelCaseModel):
-    state: Literal["open", "closed", "all"] = Field(
-        "open", description="PR state filter."
-    )
-    labels: Optional[List[str]] = Field(None, description="Filter by labels.")
-    limit: int = Field(100, ge=1, le=100, description="Maximum PRs to return.")
-
-
 class GithubPrInput(CamelCaseModel):
     """One tool for PR view (+ optional sections) and PR search.
 
@@ -183,7 +175,7 @@ class GithubPrInput(CamelCaseModel):
     """
 
     pr_number: Optional[int] = Field(
-        None, description="PR to view. Required unless 'search' is given."
+        None, description="PR to view. Required for PR view; omit when search is true."
     )
     repo: Optional[str] = Field(
         None,
@@ -196,17 +188,26 @@ class GithubPrInput(CamelCaseModel):
         default_factory=list,
         description="View-mode sections to include in the response.",
     )
-    search: Optional[GithubPrSearch] = Field(
-        None,
+    search: bool = Field(
+        False,
         description="Search PRs instead of viewing one. Mutually exclusive with prNumber.",
+    )
+    search_state: Literal["open", "closed", "all"] = Field(
+        "open", description="PR state filter when search is true."
+    )
+    search_labels: Optional[List[str]] = Field(
+        None, description="Filter by labels when search is true."
+    )
+    search_limit: int = Field(
+        100, ge=1, le=100, description="Maximum PRs to return when search is true."
     )
 
     @model_validator(mode="after")
     def one_mode(self) -> "GithubPrInput":
-        if self.search is not None and self.pr_number is not None:
+        if self.search and self.pr_number is not None:
             raise ValueError("Pass prNumber (view) or search, not both")
         if (
-            self.search is None
+            not self.search
             and self.pr_number is None
             and "workflowRuns" not in self.include
         ):
@@ -376,20 +377,23 @@ class TdAuditWorktreeResponse(TdErrorResponseFields):
 # AI Review Models
 
 
-# run_workflow gateway. The wire input is deliberately thin: per-workflow
-# input schemas live in the workflows package registry and are enforced
-# server-side with Zod; the wire schema only routes the request. The
-# receipt records which provider tier answered so traces show the tier.
-
-
 class RunWorkflowInput(CamelCaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     workflow: str = Field(
         ...,
         description="Registered workflow id (see the boomtick://workflows/registry resource for ids and input schemas).",
     )
-    input: Optional[Dict[str, Any]] = Field(
+    message: Optional[str] = Field(
+        None, min_length=1, description="Required for echo: message to echo back."
+    )
+    repeat: Optional[int] = Field(
+        None, ge=1, le=10, description="Echo only: repeat count (default 1)."
+    )
+    text: Optional[str] = Field(
         None,
-        description="Workflow input object, validated against the per-workflow schema from the registry.",
+        min_length=1,
+        description="Required for structured_extract: text to extract fields from.",
     )
 
 

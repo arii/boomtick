@@ -32,10 +32,10 @@ describe("github_pr mode routing", () => {
     expect(res.pr).toEqual({ number: 7, title: "T" });
   });
 
-  it("searches only when the explicit search object is given", async () => {
+  it("searches only when search is true, using flat filters", async () => {
     tdMock().mockResolvedValueOnce({ prs: [{ number: 1 }, { number: 2 }] });
 
-    const res = await githubPrHandler({ search: { state: "open", labels: ["a", "b"], limit: 50 } });
+    const res = await githubPrHandler({ search: true, searchState: "open", searchLabels: ["a", "b"], searchLimit: 50 });
 
     expect(tdMock()).toHaveBeenCalledWith(
       ["gh", "search-prs", "--state", "open", "--limit", "50", "--repo", "o/r", "--labels", "a,b"],
@@ -43,6 +43,24 @@ describe("github_pr mode routing", () => {
     );
     expect((res.prs as unknown[]).length).toBe(2);
     expect(res.pr).toBeNull();
+  });
+
+  it("uses open state and a limit of 100 by default", async () => {
+    tdMock().mockResolvedValueOnce({ prs: [] });
+
+    await githubPrHandler({ search: true });
+
+    expect(tdMock()).toHaveBeenCalledWith(
+      ["gh", "search-prs", "--state", "open", "--limit", "100", "--repo", "o/r"],
+      "list PRs",
+    );
+  });
+
+  it("rejects mixed view and search modes", async () => {
+    await expect(githubPrHandler({ prNumber: 7, search: true })).rejects.toThrow(
+      "Pass prNumber (view) or search, not both",
+    );
+    expect(tdMock()).not.toHaveBeenCalled();
   });
 
   it("rejects a call with neither prNumber nor search", async () => {
