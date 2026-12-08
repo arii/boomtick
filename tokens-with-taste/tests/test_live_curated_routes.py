@@ -37,7 +37,7 @@ def gateway():
 
 
 @pytest.mark.parametrize("route", MODELS)
-def test_live_curated_routes(gateway, route):
+def test_live_curated_routes(gateway, route, tmp_path):
     body = {
         "model": route,
         "messages": [{"role": "user", "content": "Reply with exactly OK."}],
@@ -76,18 +76,28 @@ def test_live_curated_routes(gateway, route):
     (receipt,) = result.json()["receipts"]
     provider = receipt["provider"]
     cost = receipt["cost_usd"]
-    print(
-        f"{route}: HTTP {response.status_code}, {provider}/{receipt['model']}, "
-        f"cost={cost if cost is not None else 'unknown'}, "
-        f"billing={receipt['billing_status']}, trace={trace}"
-    )
+    receipt_path = tmp_path / "receipt.json"
+    with os.fdopen(
+        os.open(receipt_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+        "w",
+        encoding="utf-8",
+    ) as file:
+        json.dump(
+            {
+                "requested_model": route,
+                "receipt": receipt,
+                "error": {
+                    key: value
+                    for key, value in payload.get("error", {}).items()
+                    if key in {"type", "attempts", "overloaded_attempts"}
+                },
+            },
+            file,
+        )
+    print(f"{route}: private receipt at {receipt_path}")
     assert receipt["http_status"] == response.status_code
     assert receipt["trace_id"] == trace
-    assert response.status_code == 200, {
-        key: value
-        for key, value in payload.get("error", {}).items()
-        if key in {"type", "attempts", "overloaded_attempts"}
-    }
+    assert response.status_code == 200
     assert provider and receipt["model"] and payload.get("model")
     assert response.headers["X-Provider-Used"] == provider
     if "/" in route:

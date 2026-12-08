@@ -216,9 +216,11 @@ To verify hosted routing and provider health, run
 Set `TWT_CANARY_SOCKET` to the production gateway's private Unix socket, or
 `TWT_CANARY_PORT` to a separate synced loopback gateway. Verify that the
 gateway session cap is $1 before running. This opt-in check uses one fresh
-session and a $0.01 ceiling per request. It reports billing receipts for all
-four aliases and exact Nebius, NVIDIA and Google Gemini models; a failed probe
-fails its test without skipping the other probes.
+session and a $0.01 ceiling per request. It writes a private `receipt.json` for
+each of the four aliases and the exact Nebius, NVIDIA and Google Gemini models.
+The test prints each receipt file's path, not its contents. A failed probe
+fails its test without skipping the other probes; inspect its receipt file for
+billing and upstream failure details.
 
 Response headers: `X-Trace-Id`, `X-Provider-Used`, `X-Cost-Usd`,
 `X-Audit-Flags` (comma-separated; empty when clean). Cost is a token-price
