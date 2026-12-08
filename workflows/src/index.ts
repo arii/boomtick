@@ -14,3 +14,4 @@ export { runWorkflowGateway, RunWorkflowReceipt } from "./gateway.js";
 export { WorkflowError, WorkflowValidationError } from "./errors.js";
 export { WorkflowState, WorkflowStateType } from "./state.js";
 export { createStdioMcpClient, McpToolClient } from "./mcpClient.js";
+export { reviewPatch } from "./workflows/pr_review.js";

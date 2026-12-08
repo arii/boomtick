@@ -62,3 +62,35 @@ it.skipIf(!live)("reports an unavailable TwT socket instead of bypassing it", ()
   expect(result.status).toBe(1);
   expect(JSON.parse(result.stdout)).toMatchObject({ status: "error", message: expect.stringMatching(/TwT models unavailable/) });
 }, 20_000);
+
+const reviewPr = process.env.BOOMTICK_LIVE_REVIEW_PR;
+const reviewRepo = process.env.BOOMTICK_LIVE_REVIEW_REPO;
+
+it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with fresh TwT receipts including --no-cache", () => {
+  if (!reviewPr || !reviewRepo) throw new Error("Set the live review PR and repository.");
+  const gitHubDiff = execFileSync("gh", ["pr", "diff", reviewPr, "--repo", reviewRepo], { encoding: "utf8" });
+  const sessionId = "twt-review-live-" + randomUUID();
+  const traces = new Set<string>();
+  for (const flags of [[], ["--no-cache"]]) {
+    const output = spawnSync("td", [
+      "ai", "review", reviewPr, "--repo", reviewRepo, "--session-id", sessionId, "--max-cost-usd", "0.01", ...flags,
+    ], { encoding: "utf8", timeout: 105_000 });
+    expect(output.status, output.stdout || output.stderr || output.error?.message).toBe(0);
+    const review = z.object({
+      recommendation: z.enum(["Review Required", "Not Approved"]),
+      reviewComment: z.string(),
+      observations: z.array(z.object({ path: z.string(), excerpt: z.string(), assessment: z.string() })).min(1),
+      receipt: receiptSchema.shape.result.shape.receipt,
+    }).parse(JSON.parse(output.stdout));
+    for (const { path, excerpt } of review.observations) {
+      expect(review.reviewComment).toContain(path);
+      expect(gitHubDiff.split(/^diff --git /m).slice(1).some((patch) =>
+        patch.split("\n").some((line) => line === "--- a/" + path || line === "+++ b/" + path) &&
+        patch.split("\n").some((line) => /^[+-]/.test(line) && line.slice(1).trim() === excerpt)
+      )).toBe(true);
+    }
+    expect(traces.has(review.receipt.traceId)).toBe(false);
+    traces.add(review.receipt.traceId);
+    console.info("Live PR review", { flags, receipt: review.receipt, review: review.reviewComment });
+  }
+}, 220_000);

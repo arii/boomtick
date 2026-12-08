@@ -1,6 +1,5 @@
 """AI review and agent-fleet command groups."""
 
-import glob
 import json
 import os
 import subprocess
@@ -8,7 +7,7 @@ import sys
 import importlib.util
 from pathlib import Path
 import click
-from dev_tools.utils import get_or_create_log_dir, log_info
+from dev_tools.utils import CLIError
 from dev_tools.commands.core import _handle_unexpected_error
 from dev_tools.commands.core import cli
 from dev_tools.commands.core import err
@@ -27,48 +26,63 @@ def ai():
     """AI Operations"""
 
 
+def _run_twt(ctx, operation, payload):
+    try:
+        completed = subprocess.run(
+            ["boomtick-mcp", f"--{operation}"],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=100,
+        )
+    except FileNotFoundError:
+        err(ctx, "Install the current boomtick-mcp package to run TwT commands.")
+    except subprocess.TimeoutExpired:
+        err(ctx, f"TwT {operation} timed out.")
+
+    try:
+        response = json.loads(completed.stdout)
+    except ValueError:
+        err(ctx, f"boomtick-mcp returned no receipt; verify it supports --{operation}.")
+    if completed.returncode != 0 or response.get("status") != "success":
+        err(ctx, response.get("error") or f"TwT {operation} failed.", data=response)
+    return response
+
+
 @ai.command()
-@click.argument("pr_number", type=int)
+@click.argument("pr_number", type=click.IntRange(min=1))
+@click.option("--repo", help="Target repository override (owner/repo).")
 @click.option(
-    "--no-cache",
-    is_flag=True,
-    default=False,
-    help="Refresh cached inputs for a deterministic heuristic review (no model call)",
+    "--no-cache", is_flag=True, help="Fetch the PR patch without GitHub caching."
 )
+@click.option("--session-id", required=True, help="Caller-supplied TwT session ID.")
+@click.option("--max-cost-usd", required=True, type=click.FloatRange(min=0))
 @click.pass_context
-def review(ctx, pr_number, no_cache):
-    """Run deterministic PR rules; this command does not call a model."""
-    # Optionally bust the review cache so stale results are not silently returned
-    if no_cache:
-        review_dir = get_or_create_log_dir("reviews")
-        pattern = os.path.join(review_dir, f"review_cache_{pr_number}_*.json")
-        removed = glob.glob(pattern)
-        for f in removed:
-            os.remove(f)
-        if removed:
-            log_info(f"🗑  Removed {len(removed)} cached diff file(s): {removed}")
-        else:
-            log_info("ℹ️  No cache files found to remove.")
-
+def review(ctx, pr_number, repo, no_cache, session_id, max_cost_usd):
+    """Review the actual PR patch through capped TwT without posting to GitHub."""
     orch = ctx.obj["ORCHESTRATOR"]
-    res = orch.review_pr(pr_number)
+    if no_cache:
+        orch.no_cache = True
+    try:
+        patch = orch.get_pr_diff_shapen(pr_number, repo=repo)
+    except CLIError as failure:
+        err(ctx, f"Cannot read PR #{pr_number}: {failure}")
 
-    # Surface errors clearly
-    if (
-        isinstance(res, dict)
-        and res.get("recommendation") == "Not Approved"
-        and not res.get("reviewComment", "").strip().startswith("CI")
-    ):
-        # Likely an error result – dump full dict to stderr for diagnosis
-        log_info(f"""⚠️  Review returned 'Not Approved' (may indicate an error).
-    recommendation : {res.get("recommendation")}
-    reviewComment  : {res.get("reviewComment", "")[:500]}""")
+    if patch["isTruncated"]:
+        err(ctx, f"PR #{pr_number} exceeds the review diff size limit; not reviewed.")
 
-    out(
+    response = _run_twt(
         ctx,
-        f"Generated deterministic heuristic review for PR #{pr_number} (no model)",
-        data=res,
+        "review",
+        {
+            "diff": patch["diffText"],
+            "files": [file["path"] for file in patch["files"]],
+            "sessionId": session_id,
+            "maxCostUsd": max_cost_usd,
+        },
     )
+    result = {"prNumber": pr_number, **response["result"]}
+    out(ctx, json.dumps(result, indent=2), data=result)
 
 
 @ai.command()
@@ -81,28 +95,12 @@ def extract(ctx, session_id, max_cost_usd):
     if not text.strip():
         err(ctx, "Provide text to extract on stdin.")
 
-    try:
-        completed = subprocess.run(
-            ["boomtick-mcp", "--extract"],
-            input=json.dumps(
-                {"text": text, "sessionId": session_id, "maxCostUsd": max_cost_usd}
-            ),
-            capture_output=True,
-            text=True,
-            timeout=100,
-        )
-    except FileNotFoundError:
-        err(ctx, "Install the current boomtick-mcp package to run td ai extract.")
-    except subprocess.TimeoutExpired:
-        err(ctx, "The boomtick-mcp extraction command timed out.")
-
-    try:
-        receipt = json.loads(completed.stdout)
-    except ValueError:
-        err(ctx, "boomtick-mcp returned no receipt; verify it supports --extract.")
-    if completed.returncode != 0 or receipt.get("status") != "success":
-        err(ctx, receipt.get("error") or "TwT extraction failed.", data=receipt)
-    out(ctx, json.dumps(receipt, indent=2), data=receipt)
+    response = _run_twt(
+        ctx,
+        "extract",
+        {"text": text, "sessionId": session_id, "maxCostUsd": max_cost_usd},
+    )
+    out(ctx, json.dumps(response, indent=2), data=response)
 
 
 @ai.command(name="get-context")

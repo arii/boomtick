@@ -1,6 +1,6 @@
 import { END, START, StateGraph } from "@langchain/langgraph";
 import { z } from "zod";
-import { callTwt, TWT_EXTRACT_ROUTE, twtCostCeilingSchema, twtSessionIdSchema } from "../providers/twt.js";
+import { callTwt, TWT_ROUTE, twtCostCeilingSchema, twtSessionIdSchema } from "../providers/twt.js";
 import { WorkflowDefinition } from "../registry.js";
 import { WorkflowState } from "../state.js";
 
@@ -26,7 +26,7 @@ export function createStructuredExtractWorkflow(): WorkflowDefinition {
     .addNode("extract", async (state) => {
       const tier = "twt" as const;
       try {
-        const call = await callTwt(tool, inputSchema.parse(state.input));
+        const call = await callTwt(tool, inputSchema.parse(state.input), "Summarize and tag the supplied text.", 256);
         let output: z.infer<typeof outputSchema>;
         try {
           output = outputSchema.parse(JSON.parse(call.arguments));
@@ -44,7 +44,7 @@ export function createStructuredExtractWorkflow(): WorkflowDefinition {
         const error = failure instanceof Error ? failure.message : String(failure);
         return {
           error,
-          steps: [{ name: "extract", tier, model: TWT_EXTRACT_ROUTE, outcome: "failed" as const, error }],
+          steps: [{ name: "extract", tier, model: TWT_ROUTE, outcome: "failed" as const, error }],
         };
       }
     })

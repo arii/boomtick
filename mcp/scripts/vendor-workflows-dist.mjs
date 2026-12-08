@@ -50,7 +50,8 @@ function walk(dir) {
       const source = readFileSync(full, "utf8");
       if (!source.includes(specifier)) continue;
       const relative = path.relative(path.dirname(full), path.join(vendorDir, "index.js")).split(path.sep).join("/");
-      writeFileSync(full, source.replaceAll(specifier, `import("${relative}")`));
+      const vendorImport = relative.startsWith("../") ? relative : `./${relative}`;
+      writeFileSync(full, source.replaceAll(specifier, `import("${vendorImport}")`));
       rewritten += 1;
     }
   }

@@ -28,7 +28,20 @@ On success, `result.receipt` contains `traceId`, `provider`, `model` and
 rejection, and invalid structured output are errors. There is no provider
 bypass, retry, or schema repair in the workflow.
 
+To review a real GitHub PR without posting or approving it:
+
+```sh
+td ai review 123 --repo owner/repo --session-id "review-$(uuidgen)" --max-cost-usd 0.01
+```
+
+The CLI submits the patch to TwT and requires each observation to quote a
+changed line from its named file. A successful review includes a cost receipt
+and still requires human review. `--no-cache` bypasses cached GitHub inputs;
+the TwT review is never cached.
+
 Run the opt-in live MCP/CLI integration test on S5 with
 `BOOMTICK_LIVE_TWT=1 pnpm --filter @arii/boomtick-mcp test src/mcp/twt.live.test.ts`
 after building/installing the candidate MCP and making the candidate CLI
 available on PATH. It uses a dedicated session and a $0.01 ceiling for each call.
+Set `BOOMTICK_LIVE_REVIEW_REPO` and `BOOMTICK_LIVE_REVIEW_PR` to a repository
+and PR with a small, text-only patch to include the live review test.

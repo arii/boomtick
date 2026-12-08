@@ -20,7 +20,7 @@ The MCP surface is 11 consolidated tools (schema consolidation 15 → 9/11, feat
 | :--- | :--- | :--- | :--- |
 | Read Agent Context Index | `repo_context` | `td context-warm` / `pnpm run agent:prime` | `cat .agent-context.json` |
 | Server Health / Config | `repo_context` (`server` field) | `td doctor` | N/A |
-| PR Code Review | `github_pr` (`include: ["diff", "reviews"]`) | `td ai review <PR>` | `gh pr diff <PR>` |
+| PR Code Review | `github_pr` (`include: ["diff", "reviews"]`) | `td ai review <PR> --session-id <ID> --max-cost-usd <USD>` | `gh pr diff <PR>` |
 | Search Open PRs | `github_pr` (`search: true, searchState: "open"`) | `td gh search-prs` | `gh pr list` |
 | View PR Details / Diff | `github_pr` (`include: ["diff"]`) | `td gh pr-diff <PR>` | `gh pr diff <PR>` |
 | Fetch CI Logs / Workflow Runs | `github_pr` (`include: ["ciLogs"]` / `["workflowRuns"]`) | `td repo ci-logs <PR>` | `gh run view --log` |

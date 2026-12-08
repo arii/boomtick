@@ -17,6 +17,21 @@ async function main() {
     return;
   }
 
+  if (process.argv[2] === "--review") {
+    try {
+      const { reviewPatch } = await import("@arii/boomtick-workflows");
+      const result = await reviewPatch(JSON.parse(readFileSync(0, "utf8")));
+      console.log(JSON.stringify({ status: "success", result }));
+    } catch (error) {
+      console.log(JSON.stringify({
+        status: "error",
+        error: error instanceof Error ? error.message : String(error),
+      }));
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   initializeConfig();
   await new BoomtickMCPServer().run();
 }
