@@ -22,7 +22,10 @@ def _pr_search_tools():
                             "properties": {
                                 "state": {
                                     "anyOf": [
-                                        {"enum": ["open", "closed", "all"], "type": "string"},
+                                        {
+                                            "enum": ["open", "closed", "all"],
+                                            "type": "string",
+                                        },
                                         {"type": "null"},
                                     ],
                                     "default": "open",

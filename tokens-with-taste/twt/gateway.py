@@ -579,7 +579,9 @@ def normalize_tool_schemas(tools, provider_id=None):
             clean_params = _normalize_schema_node(
                 params, defs, frozenset(), strip_additional
             )
-            normalized.append({**tool, "function": {**func, "parameters": clean_params}})
+            normalized.append(
+                {**tool, "function": {**func, "parameters": clean_params}}
+            )
         elif isinstance(tool.get("parameters"), dict):
             params = tool["parameters"]
             defs = _extract_schema_defs(params)
