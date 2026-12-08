@@ -492,6 +492,108 @@ def cloudflare_messages(messages):
     return flat, dropped
 
 
+def _extract_schema_defs(schema):
+    defs = {}
+    for container in ("$defs", "definitions"):
+        mapping = schema.get(container)
+        if isinstance(mapping, dict):
+            for name, target in mapping.items():
+                if isinstance(target, dict):
+                    defs[f"#/{container}/{name}"] = target
+    return defs
+
+
+def _unwrap_nullable_union(node):
+    for union_key in ("anyOf", "oneOf"):
+        branches = node.get(union_key)
+        if not isinstance(branches, list) or len(branches) != 2:
+            continue
+        null_branches = [b for b in branches if b == {"type": "null"}]
+        other_branches = [
+            b for b in branches if isinstance(b, dict) and b != {"type": "null"}
+        ]
+        if len(null_branches) == 1 and len(other_branches) == 1:
+            merged = dict(other_branches[0])
+            for key, value in node.items():
+                if key != union_key:
+                    merged.setdefault(key, value)
+            return merged
+    return node
+
+
+def _normalize_schema_node(node, defs, seen, strip_additional_properties):
+    if isinstance(node, list):
+        return [
+            _normalize_schema_node(item, defs, seen, strip_additional_properties)
+            for item in node
+        ]
+    if not isinstance(node, dict):
+        return node
+
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref in defs:
+        if ref in seen:
+            return {"type": "object"}
+        target = defs[ref]
+        merged = {**target, **{k: v for k, v in node.items() if k != "$ref"}}
+        return _normalize_schema_node(
+            merged, defs, seen | {ref}, strip_additional_properties
+        )
+
+    drop_keys = {"$defs", "definitions", "$schema"}
+    if strip_additional_properties:
+        drop_keys.add("additionalProperties")
+
+    out = {}
+    for key, value in node.items():
+        if key in drop_keys:
+            continue
+        if key == "properties" and isinstance(value, dict):
+            out[key] = {
+                prop: _normalize_schema_node(
+                    schema, defs, seen, strip_additional_properties
+                )
+                for prop, schema in value.items()
+            }
+        else:
+            out[key] = _normalize_schema_node(
+                value, defs, seen, strip_additional_properties
+            )
+    return _unwrap_nullable_union(out)
+
+
+def normalize_tool_schemas(tools, provider_id=None):
+    """Inline $defs/$ref, unwrap nullable anyOf/oneOf, and strip strict-incompatible keys."""
+    if not isinstance(tools, list):
+        return tools
+    strip_additional = provider_id == "google"
+    normalized = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            normalized.append(tool)
+            continue
+        func = tool.get("function")
+        if isinstance(func, dict) and isinstance(func.get("parameters"), dict):
+            params = func["parameters"]
+            defs = _extract_schema_defs(params)
+            clean_params = _normalize_schema_node(
+                params, defs, frozenset(), strip_additional
+            )
+            normalized.append(
+                {**tool, "function": {**func, "parameters": clean_params}}
+            )
+        elif isinstance(tool.get("parameters"), dict):
+            params = tool["parameters"]
+            defs = _extract_schema_defs(params)
+            clean_params = _normalize_schema_node(
+                params, defs, frozenset(), strip_additional
+            )
+            normalized.append({**tool, "parameters": clean_params})
+        else:
+            normalized.append(tool)
+    return normalized
+
+
 THOUGHT_BLOCK_RE = re.compile(
     r"<thought>.*?</thought>|<thinking>.*?</thinking>", re.IGNORECASE | re.DOTALL
 )
@@ -1106,6 +1208,10 @@ class Gateway:
             attempt["request"].pop("provider_models", None)
             attempt["request"].pop("provider_reasoning_effort", None)
             attempt["request"].pop("routing_decision", None)
+            if attempt["request"].get("tools"):
+                attempt["request"]["tools"] = normalize_tool_schemas(
+                    attempt["request"]["tools"], provider["id"]
+                )
             if provider["id"] == "cloudflare":
                 attempt["request"]["messages"], dropped = cloudflare_messages(
                     attempt["request"].get("messages")
