@@ -202,6 +202,12 @@ free requests for that session return HTTP 402 (`session_cap_reached`).
 Clients must reuse the same session ID across calls and resumes; the cap
 does not cover requests without that ID or usage outside the gateway.
 
+Session cap, request ceiling and provider eligibility rejections have an
+`X-Trace-Id` even when no upstream request was sent. Look it up with
+`POST /v1/receipts` and `{"trace_ids": ["<trace UUID>"]}`. Receipts include
+`session_id`, `http_status` and the number of dispatched `upstream_attempts`;
+zero-dispatch rejections include their `error_type` and `reason`.
+
 Use `route:coding`, `route:strong`, or `route:fast` for the corresponding
 curated tier. `route:default` and `default` use the strong tier. TwT ranks
 live eligible models by price within the tier, never across tiers.
@@ -215,6 +221,16 @@ To verify hosted routing, sync and serve a separate loopback gateway with a fres
 `TWT_DB` and `TWT_SESSION_CAP_USD=1`. With its port in `TWT_CANARY_PORT`,
 run `python -m pytest -s tests/test_live_curated_routes.py` from this directory.
 This opt-in check sends real requests with a $0.01 ceiling per request.
+
+For budget rejection verification, use a separate Nebius-only canary with a
+fresh DB and the session cap set to the worst-case budget for one
+`nebius/zai-org/GLM-5.3-Flash` test request (see the body in the test).
+Run `TWT_BUDGET_CANARY_PORT=<port> python -m pytest tests/test_live_rejection_receipts.py`.
+It makes one paid call and checks that subsequent budget/provider rejections
+reconcile with receipts. To exercise the already-exhausted precheck, restart
+only the canary with the same DB and a cap equal to the seed receipt's
+`cost_usd`, then run the exhausted test with
+`TWT_BUDGET_CANARY_EXHAUSTED_SESSION` set to the seed receipt's `session_id`.
 
 Response headers: `X-Trace-Id`, `X-Provider-Used`, `X-Cost-Usd`,
 `X-Audit-Flags` (comma-separated; empty when clean). Cost is a token-price
