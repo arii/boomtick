@@ -295,7 +295,9 @@ class IssueMixin(ReviewMixin):
         Fetches details of a GitHub issue.
         """
         if repo:
-            return self.github.fetch_issue_details(issueNumber, repo=repo)
+            return self.github_for_repo(repo).fetch_issue_details(
+                issueNumber, repo=repo
+            )
         return self.github.fetch_issue_details(issueNumber)
 
     def update_issue(

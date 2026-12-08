@@ -51,6 +51,13 @@ class OrchestratorBase:
             )
         return self._github
 
+    def github_for_repo(self, repo: Optional[str]) -> GitHubClient:
+        if repo and self._github is None:
+            return dev_tools.orchestrator.GitHubClient(
+                repo=repo, no_cache=self.no_cache
+            )
+        return self.github
+
     def _pnpm_has_script(self, script_name: str, cwd: Optional[str] = None) -> bool:
         """Checks if package.json in cwd defines script_name."""
         target_dir = cwd or os.getcwd()
