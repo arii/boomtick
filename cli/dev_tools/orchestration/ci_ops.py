@@ -832,7 +832,7 @@ Follow the "Audit comment template" in `docs/agent/issue-audit-rules.md` to post
         if "labels" in kwargs and labels is None:
             labels = kwargs["labels"]
         extra_kwargs = {"repo": repo} if repo else {}
-        prs = self.github.list_pull_requests(
+        prs = self.github_for_repo(repo).list_pull_requests(
             state=state, limit=limit, labels=labels, **extra_kwargs
         )
 

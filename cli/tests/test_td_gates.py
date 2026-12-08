@@ -321,6 +321,21 @@ def _impact_repo(tmp_path):
     return root
 
 
+def test_audit_worktree_on_non_main_default_branch(tmp_path):
+    root = _impact_repo(tmp_path)
+    _git(root, "branch", "-m", "leader")
+    _git(root, "fetch", "--prune", "origin")
+    _git(root, "remote", "set-head", "origin", "leader")
+    with open(root / "src" / "widget.tsx", "a", encoding="utf-8") as handle:
+        handle.write("export const v = 2;\n")
+    runner = CliRunner()
+    result = runner.invoke(cli, ["audit-code", "--worktree", str(root), "--json"])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(cli, ["audit-impact", "--worktree", str(root), "--json"])
+    assert result.exit_code == 0, result.output
+    assert "src/app.tsx" in json.loads(result.output)["impacted_files"]
+
+
 def test_audit_impact_clean_reports_blast_radius(tmp_path):
     root = _impact_repo(tmp_path)
     with open(root / "src" / "widget.tsx", "a", encoding="utf-8") as handle:

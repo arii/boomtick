@@ -5,6 +5,7 @@ import sys
 import re
 from pathlib import Path
 import click
+from dev_tools.services.worktrees import default_branch
 from dev_tools.utils import CLIError, run_command
 from dev_tools.commands.core import _gate_json_option
 from dev_tools.commands.core import _handle_unexpected_error
@@ -13,15 +14,16 @@ from dev_tools.commands.core import out
 
 
 def _worktree_changed_files(worktree):
-    """Paths changed vs origin/main inside worktree (relative, sorted)."""
+    """Paths changed vs the remote default branch (relative, sorted)."""
+    base = f"origin/{default_branch(worktree)}"
     res = run_command(
-        ["git", "diff", "--name-only", "origin/main", "--", "."],
+        ["git", "diff", "--name-only", base, "--", "."],
         check=False,
         cwd=worktree,
     )
     if res.returncode != 0:
         raise CLIError(
-            f"git diff origin/main failed in {worktree}: {res.stderr or res.stdout}"
+            f"git diff {base} failed in {worktree}: {res.stderr or res.stdout}"
         )
     return sorted(p for p in (res.stdout or "").splitlines() if p.strip())
 
