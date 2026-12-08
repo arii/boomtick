@@ -74,6 +74,13 @@ MODEL_REFUSAL_STATUSES = (403,) + MODEL_UNAVAILABLE_STATUSES
 # same provider, bounded so one request cannot walk a whole
 # catalog (hundreds of rows) when the provider refuses every model.
 CANDIDATE_ATTEMPTS_PER_PROVIDER = 5
+ROUTE_TIERS = {
+    "default": "strong",
+    "route:default": "strong",
+    "route:coding": "coding",
+    "route:strong": "strong",
+    "route:fast": "fast",
+}
 WEAK_VARIANT = re.compile(
     r"(?<![a-z0-9])(?:lite|nano|micro|guard|safeguard|gemma\d*|granite\d*)(?![a-z0-9])",
     re.IGNORECASE,
@@ -94,9 +101,6 @@ def blended_price(model):
 
 
 def model_rank(model):
-    # Price only, no static free tier: the catalog normalizes free
-    # models to 0.0 prices, so they lead on merit. Unknown prices sort
-    # last instead of jumping the queue on a free flag.
     return (
         blended_price(model),
         model["input_price"] if model["input_price"] is not None else float("inf"),
@@ -105,12 +109,6 @@ def model_rank(model):
 
 
 def order_providers(providers, catalog, body, privacy):
-    """Cheapest eligible model first by blended price, unknown price last.
-    Free models carry 0.0 prices so they lead on merit, not by static
-    tier. Price ties keep configured provider order. Providers skipped
-    without a call (disabled, missing credentials, strict privacy, no
-    eligible model) keep their configured position."""
-
     def callable_provider(provider):
         return (
             bool(eligible_models(catalog, provider, body))
@@ -172,25 +170,29 @@ def estimate_request_tokens(body):
 
 def eligible_models(catalog, provider, body):
     candidates = [m for m in catalog if m["provider"] == provider["id"] and m["chat"]]
-    if body.get("model") == "route:strong":
+    requested = body.get("model", "default")
+    routes = provider.get("routing")
+    if requested in ROUTE_TIERS and routes is not None:
+        candidates = [
+            m for m in candidates if routes.get(m["id"]) == ROUTE_TIERS[requested]
+        ]
+    if requested in ROUTE_TIERS and provider.get("free_only"):
+        candidates = [m for m in candidates if m["free"]]
+    if requested in ("route:strong", "route:coding"):
         size = estimate_request_tokens(body)
         candidates = [
             m
             for m in candidates
             if m["tools"]
-            and not m.get("free")
             and (m.get("context_length") or 0) >= size
             and not WEAK_VARIANT.search(m["id"])
         ]
-    elif body.get("model", "default") not in ("default", "route:default"):
-        requested = body["model"]
+    elif requested not in ROUTE_TIERS:
         candidates = [
             m
             for m in candidates
             if requested in (m["id"], f"{provider['id']}/{m['id']}")
         ]
-    elif provider.get("free_only"):
-        candidates = [m for m in candidates if m["free"]]
     if body.get("tools"):
         candidates = [m for m in candidates if m["tools"]]
     if body.get("response_format") and body["response_format"].get("type") != "text":
@@ -731,11 +733,7 @@ class Gateway:
                         ).get("cost_upper_bound_usd")
                         if bound is None or bound > max_cost:
                             continue
-                rank = (
-                    not model["free"],
-                    -model["context_length"],
-                    -(model.get("max_output_tokens") or 0),
-                )
+                rank = model_rank(model)
                 if best_rank is None or rank < best_rank:
                     best, best_rank = (provider, model), rank
         return best, paid_block, min(retry_at, default=None)
@@ -894,7 +892,7 @@ class Gateway:
                 trace["http_status"] = 500
                 self.store.save_trace(trace)
                 return trace["response"], 500, trace_headers(trace)
-        strong = body.get("model") == "route:strong"
+        strong = body.get("model") in ("route:strong", "route:coding")
         retry_at = None
         if strong:
             choice, paid_block, retry_at = self.select_strong(
@@ -969,9 +967,7 @@ class Gateway:
                 attempt["reason"] = "strict privacy excluded"
                 continue
             candidates = (
-                [candidate]
-                if candidate is not None
-                else eligible_models(catalog, provider, body)
+                [candidate] if strong else eligible_models(catalog, provider, body)
             )
             if not candidates:
                 attempt["reason"] = (
@@ -1230,7 +1226,13 @@ class Gateway:
                     cooldown = quota_retry_seconds(
                         response, payload, self.cooldown_time()
                     )
-                    self.cool(key, cooldown, "Retry-After cooldown", True)
+                    current = self.cooldown_time()
+                    cooldown = (
+                        self.store.record_model_failure(
+                            *key, current, cooldown, "Retry-After cooldown", wait=True
+                        )
+                        - current
+                    )
                     rate_limited = True
                 if 500 <= response.status_code < 600:
                     self.cool(
@@ -1242,11 +1244,15 @@ class Gateway:
                 if response.status_code in MODEL_UNAVAILABLE_STATUSES:
                     self.store.retire_model(*key)
                 if response.status_code in MODEL_REFUSAL_STATUSES:
-                    self.cool(
-                        key,
+                    self.store.record_model_failure(
+                        *key,
+                        self.cooldown_time(),
                         MODEL_UNAVAILABLE_COOLDOWN_SECONDS,
                         "model unavailable cooldown",
-                        False,
+                    )
+                if response.status_code == 400:
+                    self.store.record_model_failure(
+                        *key, self.cooldown_time(), cooldown, "HTTP 400 cooldown"
                     )
                 if response.status_code >= 400:
                     attempt["reason"] = request_error_reason(
@@ -1265,11 +1271,7 @@ class Gateway:
                     if response.status_code == 429:
                         attempt["reason"] += f"; cooldown {round(cooldown)}s"
                     if response.status_code in (400, 422):
-                        if body.get("model", "default") not in (
-                            "default",
-                            "route:default",
-                            "route:strong",
-                        ):
+                        if body.get("model", "default") not in ROUTE_TIERS:
                             response_payload = payload
                             trace["http_status"] = response.status_code
                         break
@@ -1332,6 +1334,9 @@ class Gateway:
                         )
                     continue
                 if unoffered_tool_names(body, payload):
+                    self.store.record_model_failure(
+                        *key, self.cooldown_time(), 0, "unoffered tool cooldown"
+                    )
                     attempt["reason"] = (
                         "upstream HTTP 200: model called a tool not in request.tools"
                     )
@@ -1339,6 +1344,7 @@ class Gateway:
                 normalize_tool_arguments(payload)
                 bound_tool_calls(payload)
                 attempt["reason"] = "success"
+                self.store.reset_model_failures(*key)
                 if provider["id"] == "google":
                     self.remember_google_signatures(payload, session)
                 trace.update(usage(payload))
