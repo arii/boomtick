@@ -317,30 +317,33 @@ def verify_scope_gate(ctx, spec_file, worktree, auto_revert, issue):
         with open(spec_file, encoding="utf-8") as handle:
             spec_text = handle.read()
         changed = _worktree_changed_files(worktree)
-        passed, _allowed, disallowed = scope_gate.check_scope(
-            changed, spec_text, root=worktree, issue=issue
-        )
-        violations = sorted(set(disallowed))
-        forbidden = _spec_backtick_paths(spec_text, "forbidden files", "forbidden")
-        forbidden_norm = set()
-        for entry in forbidden:
-            norm = entry.strip().lower().lstrip("./")
-            forbidden_norm.add(norm)
+        forbidden_norm = {
+            entry.strip().lower().lstrip("./")
+            for entry in _spec_backtick_paths(spec_text, "forbidden files", "forbidden")
+        }
         allowed_norm = {
             os.path.normpath(entry).lower()
             for entry in _spec_backtick_paths(spec_text, "allowed files", "allowed")
         }
-        for path in changed:
-            lowered = os.path.normpath(path).lower()
-            if lowered in allowed_norm:
-                continue
-            if any(
-                lowered == norm or lowered.endswith("/" + norm)
-                for norm in forbidden_norm
-            ):
-                if path not in violations:
-                    violations.append(path)
-        violations = sorted(set(violations))
+
+        def scope_violations(paths):
+            _, _, disallowed = scope_gate.check_scope(
+                paths, spec_text, root=worktree, issue=issue
+            )
+            return sorted(
+                path
+                for path in paths
+                if os.path.normpath(path).lower() not in allowed_norm
+                and (
+                    path in disallowed
+                    or any(
+                        path.lower() == norm or path.lower().endswith("/" + norm)
+                        for norm in forbidden_norm
+                    )
+                )
+            )
+
+        violations = scope_violations(changed)
         passed = not violations
         reverted = []
         if auto_revert and violations:
@@ -375,13 +378,7 @@ def verify_scope_gate(ctx, spec_file, worktree, auto_revert, issue):
                         continue
                     if res.returncode == 0:
                         reverted.append(path)
-            _, _, still_out = scope_gate.check_scope(
-                [p for p in changed if p not in reverted],
-                spec_text,
-                root=worktree,
-                issue=issue,
-            )
-            violations = sorted(set(still_out))
+            violations = scope_violations([p for p in changed if p not in reverted])
             passed = not violations
         data = {
             "passed": passed,

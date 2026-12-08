@@ -441,7 +441,11 @@ def check_scope(changed_files, issue_text, root=None, *, issue=None):
         matched_dir = None
         for md in mentioned_dirs:
             md_clean = md.strip("/").lower()
-            if md_clean and any(part == md_clean for part in filepath_lower.split("/")):
+            if md_clean and (
+                filepath_lower.startswith(md_clean + "/")
+                if "/" in md_clean
+                else md_clean in filepath_lower.split("/")[:-1]
+            ):
                 is_in_mentioned_dir = True
                 matched_dir = md
                 break
