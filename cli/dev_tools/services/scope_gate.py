@@ -369,8 +369,8 @@ def extract_mentions(issue_text):
         m for m in re.findall(path_regex, issue_text) if not _is_phantom_file_match(m)
     }
 
-    # Extract directories
-    dir_regex = r"[a-zA-Z0-9_\-\./]+/"
+    # Match complete directory tokens, not the parent of a file mention.
+    dir_regex = r"[a-zA-Z0-9_\-\./]+/(?![a-zA-Z0-9_\-\./])"
     mentioned_dirs = {
         m for m in re.findall(dir_regex, issue_text) if not _is_phantom_dir_match(m)
     }

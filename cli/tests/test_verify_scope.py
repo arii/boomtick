@@ -350,6 +350,19 @@ def test_directory_match():
     assert len(disallowed) == 0
 
 
+def test_multi_segment_directory_match():
+    files = [
+        ".github/workflows/release.yml",
+        "other/.github/workflows/publish-runner.yml",
+    ]
+    success, allowed, disallowed = verify_scope.check_scope(
+        files, "Edit .github/workflows/"
+    )
+    assert success is False
+    assert [name for name, _ in allowed] == files[:1]
+    assert disallowed == files[1:]
+
+
 def test_module_hierarchy_subfile():
     issue_text = "Refactor monolithic configuration logic in mcp/src/config.ts into modular files."
     changed_files = [
