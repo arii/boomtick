@@ -202,16 +202,19 @@ free requests for that session return HTTP 402 (`session_cap_reached`).
 Clients must reuse the same session ID across calls and resumes; the cap
 does not cover requests without that ID or usage outside the gateway.
 
-Use `model: route:strong` for coding. TwT considers tool-capable catalog models
-across providers, excluding lite, nano, micro, guard and safeguard variants,
-Gemma and Granite families, and models with insufficient context. Verified
-tool-capable models are not excluded merely because their name contains Flash.
-It chooses from the live eligible set for the coding task by balancing expected
-completion efficacy against cost, without a fixed provider priority or route
-sequence. An upstream failure ends the request; a later request reevaluates the
-live catalog and can select another healthy model. A strong-route trace contains
-no skipped-candidate attempts. Use `model: default` for general task-aware
-routing.
+Use `route:coding`, `route:strong`, or `route:fast` for the corresponding
+curated tier. `route:default` and `default` use the strong tier. TwT ranks
+live eligible models by price within the tier, never across tiers.
+`route:coding` and `route:strong` require tools and sufficient context and
+exclude weak variants. An upstream failure on either alias ends that request;
+the next request reevaluates availability and cooldowns. Google and SambaNova
+models are not currently curated for aliases, but can still be requested by
+exact model ID under the normal account and capability checks.
+
+To verify hosted routing, sync and serve a separate loopback gateway with a fresh
+`TWT_DB` and `TWT_SESSION_CAP_USD=1`. With its port in `TWT_CANARY_PORT`,
+run `python -m pytest -s tests/test_live_curated_routes.py` from this directory.
+This opt-in check sends real requests with a $0.01 ceiling per request.
 
 Response headers: `X-Trace-Id`, `X-Provider-Used`, `X-Cost-Usd`,
 `X-Audit-Flags` (comma-separated; empty when clean). Cost is a token-price
