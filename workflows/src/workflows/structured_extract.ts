@@ -26,7 +26,7 @@ export function createStructuredExtractWorkflow(): WorkflowDefinition {
     .addNode("extract", async (state) => {
       const tier = "twt" as const;
       try {
-        const call = await callTwt(tool, inputSchema.parse(state.input), "Summarize and tag the supplied text.", 256);
+        const call = await callTwt(tool, inputSchema.parse(state.input), "Summarize and tag the supplied text.", { maxTokens: 256 });
         let output: z.infer<typeof outputSchema>;
         try {
           output = outputSchema.parse(JSON.parse(call.arguments));

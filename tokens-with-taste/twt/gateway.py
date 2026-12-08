@@ -1429,15 +1429,14 @@ class Gateway:
                     attempt["reason"] = (
                         "upstream assistant message has no content, tool_calls or function_call"
                     )
-                    if strong:
-                        self.cool(key, cooldown, "empty response cooldown", False)
-                    if any(c.get("finish_reason") == "length" for c in empty):
-                        # Reasoning models (Groq gpt-oss) can spend the whole output budget thinking.
+                    if all(c.get("finish_reason") == "length" for c in empty):
                         attempt["reason"] += (
                             " (finish_reason length: the output token budget ran out"
                             " before any visible output; raise max_tokens or lower"
                             " reasoning effort)"
                         )
+                    elif strong:
+                        self.cool(key, cooldown, "empty response cooldown", False)
                     continue
                 if unoffered_tool_names(body, payload):
                     self.store.record_model_failure(
