@@ -1,9 +1,7 @@
 import { RunWorkflowInput, RunWorkflowResponse } from "./contract.js";
 
 // The workflows package owns the registry and the gateway; this handler is a
-// thin MCP shim. The registry initializes lazily on first call so a bad
-// provider env (e.g. OPENROUTER_API_KEY without OPENROUTER_MODEL) surfaces as
-// a per-call tool error instead of crashing the whole server at startup.
+// thin MCP shim and initializes the registry lazily.
 type GatewayModule = typeof import("@arii/boomtick-workflows");
 let gatewayPromise: Promise<{ runWorkflowGateway: GatewayModule["runWorkflowGateway"]; registry: InstanceType<GatewayModule["WorkflowRegistry"]> }> | undefined;
 
@@ -24,17 +22,17 @@ export async function describeWorkflowRegistry(): Promise<unknown> {
 }
 
 export async function runWorkflowHandler({
-  workflow, message, repeat, text,
+  workflow, message, repeat, text, sessionId, maxCostUsd,
 }: RunWorkflowInput): Promise<RunWorkflowResponse> {
   const { runWorkflowGateway, registry } = await getGateway();
   try {
-    if (workflow === "echo" && text != null) {
-      throw new Error("Use message and optional repeat for echo; text is for structured_extract.");
+    if (workflow === "echo" && (text != null || sessionId != null || maxCostUsd != null)) {
+      throw new Error("Use message and optional repeat for echo; text is for structured_extract, along with sessionId and maxCostUsd.");
     }
     if (workflow === "structured_extract" && (message != null || repeat != null)) {
-      throw new Error("Use text for structured_extract; message and repeat are for echo.");
+      throw new Error("Use text, sessionId and maxCostUsd for structured_extract; message and repeat are for echo.");
     }
-    const input = { message: message ?? undefined, repeat: repeat ?? undefined, text: text ?? undefined };
+    const input = { message: message ?? undefined, repeat: repeat ?? undefined, text: text ?? undefined, sessionId: sessionId ?? undefined, maxCostUsd: maxCostUsd ?? undefined };
     const receipt = await runWorkflowGateway({ workflow, input }, { registry });
     return {
       message: null,

@@ -1,59 +1,47 @@
 # boomtick-workflows
 
-Constrained, fixed-graph workflows for boomtick, built on LangGraph.js. Exposed
-to MCP clients through the single `run_workflow` tool backed by a server-side
-registry — there is no autonomous agent loop in this package.
+Fixed LangGraph workflows exposed by the MCP `run_workflow` tool. The
+`boomtick://workflows/registry` resource lists their inputs.
 
-## Design
+| Workflow | behavior |
+|---|---|
+| `echo` | Echoes the message without inference. |
+| `structured_extract` | Makes one cost-capped TwT `route:coding` completion (a single upstream choice), validates the forced tool output, and returns a summary and up to five tags. |
 
-- **Fixed graphs, not ReAct loops.** Every workflow is a `StateGraph` over the
-  shared `WorkflowState` (`src/state.ts`); the graph shape is the contract.
-- **Deterministic-first.** Request validation, schema repair, and provider
-  selection are plain code. LLM calls happen only in graph nodes that need
-  structured output.
-- **Provider chain, schema-preserving.** Each provider is wrapped in
-  structured-output *before* composition (`src/providers/chain.ts`): local
-  Ollama → OpenRouter (free tier, pinned model) → Nebius. Transient failures
-  retry on the same candidate (2 attempts); schema rejections never retry —
-  they move to the next tier.
-- **Receipts.** Every run returns `{ status, workflow, result, steps, tier,
-  model, error }`; `steps` carries one record per provider attempt with the
-  answering tier, so traces show which tier answered.
+For MCP, pass `{"workflow":"structured_extract","text":"…","sessionId":"my-session","maxCostUsd":0.01}`.
+The CLI uses the same workflow via the installed `boomtick-mcp` executable:
 
-## Workflows
+```sh
+printf '%s\n' 'TwT routes capped model calls and retains auditable receipts.' |
+  td ai extract --session-id "extract-$(uuidgen)" --max-cost-usd 0.01
+```
 
-| id | graph | purpose |
-|---|---|---|
-| `echo` | `START → echo → END` | Deterministic smoke path; no provider calls. |
-| `structured_extract` | `START → extract → (schema ok ? END : repair → END)` | Extract structured output with exactly one bounded repair attempt (validation error fed back). |
+Set `TWT_UDS` to the production socket when available (on S5,
+`/run/twt/gateway.sock`); otherwise the HTTP endpoint must be loopback.
+`TWT_BASE_URL` defaults to `http://127.0.0.1:8000/v1` and can be set to
+`http://twt/v1` with a Unix socket. The gateway must advertise
+`request_cost_ceiling`. The request uses `X-Max-Cost-Usd` and `X-Session-Id`;
+reuse the session ID when several calls should share the gateway's session cap.
 
-Registry introspection: MCP resource `boomtick://workflows/registry` lists
-every workflow id, description, and per-workflow input schema.
+On success, `result.receipt` contains `traceId`, `provider`, `model` and
+`costUsd`. Missing budget or session input, an unreachable gateway, cap
+rejection, and invalid structured output are errors. There is no provider
+bypass, retry, or schema repair in the workflow.
 
-## Provider configuration
+To review a real GitHub PR without posting or approving it:
 
-Environment (all optional): `OLLAMA_BASE_URL`, `OLLAMA_TOOL_MODEL`
-(default `phi4-mini`), `OLLAMA_STRUCTURED_MODEL` (default `gemma3:4b`),
-`OPENROUTER_API_KEY`, `OPENROUTER_MODEL` (required if the key is set — the
-free router picks models at random, so pin one), `NEBIUS_API_KEY`,
-`NEBIUS_MODEL`, `NEBIUS_BASE_URL`. With no keys the chain degrades to
-local-only and surfaces a clear error when no local model answers.
+```sh
+td ai review 123 --repo owner/repo --session-id "review-$(uuidgen)" --max-cost-usd 0.01
+```
 
-Temperature is 0 everywhere. `num_ctx` defaults are deliberately conservative;
-raising them is a RAM-budget decision, not a default.
+The CLI submits the patch to TwT and requires each observation to quote a
+changed line from its named file. A successful review includes a cost receipt
+and still requires human review. `--no-cache` bypasses cached GitHub inputs;
+the TwT review is never cached.
 
-## Honest known limitations
-
-- **Not production-ready.** The benchmark evidence behind the model choices is
-  hobby-hardware directional data; on-target CPU benchmarks are a separate,
-  pending task. Do not promise latency or accuracy numbers from this package.
-- **Small models pick tools badly.** That is why tool selection is not in
-  these graphs at all; open-ended tool choice belongs to the cloud tier and
-  stays out of this package until benchmarks say otherwise.
-- **Cloud hops are mock-tested only.** OpenRouter and Nebius candidates are
-  integration-tested against mocks; no real-key smoke test has run in this
-  repo. Manual smoke with real keys is a documented follow-up.
-- **No checkpointing.** Graphs run in-memory; there is no durable execution
-  or human-in-the-loop interrupt yet.
-- **Context budgets are unmeasured.** No workflow currently profiles token
-  usage against the practical 8–16K budget recommended by the runtime research.
+Run the opt-in live MCP/CLI integration test on S5 with
+`BOOMTICK_LIVE_TWT=1 pnpm --filter @arii/boomtick-mcp test src/mcp/twt.live.test.ts`
+after building/installing the candidate MCP and making the candidate CLI
+available on PATH. It uses a dedicated session and a $0.01 ceiling for each call.
+Set `BOOMTICK_LIVE_REVIEW_REPO` and `BOOMTICK_LIVE_REVIEW_PR` to a repository
+and PR with a small, text-only patch to include the live review test.

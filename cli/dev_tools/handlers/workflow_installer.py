@@ -21,8 +21,8 @@ jobs:
           node-version-file: '.node-version'
       - name: Install BoomTick CLI
         run: pip install boomtick-cli
-      - name: Run Impact Review
-        run: td ai review ${{ github.event.pull_request.number }}
+      - name: Read PR Patch
+        run: td gh pr-diff ${{ github.event.pull_request.number }}
 """,
     "agent-audit.yml": """name: Agent Audit
 

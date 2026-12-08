@@ -203,5 +203,5 @@ export const MCP_TOOLS: Tool[] = [
   toolEntry("td_validate_issue", "Validate a design spec file deterministically (exit 0 iff valid).", TdValidateIssueInputJsonSchema, TdValidateIssueResponseJsonSchema),
   toolEntry("td_verify_scope", "Gate worktree changes against a spec file (exit 0 iff in scope).", TdVerifyScopeInputJsonSchema, TdVerifyScopeResponseJsonSchema),
   toolEntry("td_audit_worktree", "Audit worktree changes for slop/AST violations with optional blast-radius impact analysis.", TdAuditWorktreeInputJsonSchema, TdAuditWorktreeResponseJsonSchema),
-  toolEntry("run_workflow", "Run a constrained, fixed-graph workflow from the workflows registry (boomtick://workflows/registry). Pass message and optional repeat for echo, or text for structured_extract. Returns a receipt with per-provider attempt traces.", RunWorkflowInputJsonSchema, RunWorkflowResponseJsonSchema),
+  toolEntry("run_workflow", "Run a constrained, fixed-graph workflow from the workflows registry (boomtick://workflows/registry). Pass message and optional repeat for echo, or text, sessionId and maxCostUsd for structured_extract. Structured extraction returns the TwT trace, provider, model and cost.", RunWorkflowInputJsonSchema, RunWorkflowResponseJsonSchema),
 ];
