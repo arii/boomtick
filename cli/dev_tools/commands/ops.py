@@ -157,14 +157,25 @@ def test_cli(ctx):
     cli_dir = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
-    # Runtime contract files live beside the CLI package in a source checkout.
-    # Anchor the check there too, so a nested caller does not fail before pytest.
     caller_dir = os.getcwd()
     try:
+        if not os.path.isfile(os.path.join(cli_dir, "pyproject.toml")):
+            checkout = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            cli_dir = os.path.join(checkout.stdout.strip(), "cli")
+            if checkout.returncode != 0 or not os.path.isfile(
+                os.path.join(cli_dir, "pyproject.toml")
+            ):
+                err(ctx, "Run td test cli inside a BoomTick source checkout.")
         os.chdir(os.path.dirname(cli_dir))
         orch.runtime_check()
         subprocess.run(
-            [sys.executable, "-m", "pytest", "tests/"], cwd=cli_dir, check=True
+            [sys.executable, "-m", "pytest", "-o", "pythonpath=.", "cli/tests/"],
+            check=True,
         )
         out(ctx, "✅ CLI tests passed")
     except subprocess.CalledProcessError as e:

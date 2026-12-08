@@ -31,8 +31,7 @@ def test_cli_runs_package_tests_from_any_caller(tmp_path, monkeypatch, nested):
     assert Path.cwd() == caller
     orchestrator.runtime_check.assert_called_once_with()
     run.assert_called_once_with(
-        [sys.executable, "-m", "pytest", "tests/"],
-        cwd=str(Path(ops.__file__).resolve().parents[2]),
+        [sys.executable, "-m", "pytest", "-o", "pythonpath=.", "cli/tests/"],
         check=True,
     )
 
