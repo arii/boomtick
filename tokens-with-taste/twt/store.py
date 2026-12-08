@@ -37,6 +37,9 @@ class Store:
                 provider TEXT NOT NULL, model TEXT NOT NULL,
                 retry_at REAL NOT NULL, reason TEXT NOT NULL, wait INTEGER NOT NULL,
                 PRIMARY KEY(provider, model));
+            CREATE TABLE IF NOT EXISTS model_failures (
+                provider TEXT NOT NULL, model TEXT NOT NULL,
+                consecutive INTEGER NOT NULL, PRIMARY KEY(provider, model));
             CREATE TABLE IF NOT EXISTS traces (
                 id TEXT PRIMARY KEY, timestamp TEXT NOT NULL, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS trace_reservations (id TEXT PRIMARY KEY);
@@ -90,15 +93,38 @@ class Store:
             (provider, model, time.time() if current is None else current),
         ).fetchone()
 
-    def cool_model(self, provider, model, retry_at, reason, wait):
+    def record_model_failure(self, provider, model, current, delay, reason, wait=False):
+        with self.db:
+            (count,) = self.db.execute(
+                """INSERT INTO model_failures VALUES (?, ?, 1)
+                ON CONFLICT(provider, model) DO UPDATE SET consecutive=consecutive+1
+                RETURNING consecutive""",
+                (provider, model),
+            ).fetchone()
+            backoff = max(delay if not wait else 0, 60) * 2 ** min(count - 1, 6)
+            retry_at = current + max(delay, backoff)
+            self._cool_model(provider, model, retry_at, reason, wait and count == 1)
+        return retry_at
+
+    def reset_model_failures(self, provider, model):
         with self.db:
             self.db.execute(
-                """INSERT INTO model_cooldowns VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(provider, model) DO UPDATE SET
-                    retry_at=excluded.retry_at, reason=excluded.reason, wait=excluded.wait
-                WHERE excluded.retry_at > model_cooldowns.retry_at""",
-                (provider, model, retry_at, reason, wait),
+                "DELETE FROM model_failures WHERE provider=? AND model=?",
+                (provider, model),
             )
+
+    def cool_model(self, provider, model, retry_at, reason, wait):
+        with self.db:
+            self._cool_model(provider, model, retry_at, reason, wait)
+
+    def _cool_model(self, provider, model, retry_at, reason, wait):
+        self.db.execute(
+            """INSERT INTO model_cooldowns VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(provider, model) DO UPDATE SET
+                retry_at=excluded.retry_at, reason=excluded.reason, wait=excluded.wait
+            WHERE excluded.retry_at > model_cooldowns.retry_at""",
+            (provider, model, retry_at, reason, wait),
+        )
 
     def retire_model(self, provider, model_id):
         """Record an upstream model retirement so syncs keep it out of the catalog."""

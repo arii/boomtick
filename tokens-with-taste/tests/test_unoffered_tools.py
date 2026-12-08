@@ -38,6 +38,17 @@ def test_valid_tool_name_passes_on_the_first_model(store, monkeypatch):
     assert store.trace(headers["X-Trace-Id"])["attempts"][0]["reason"] == "success"
 
 
+def test_unoffered_tool_opens_model_breaker(store, monkeypatch):
+    config = setup(store, monkeypatch)
+    handler, seen = calls_to({("p0.test", "chat"): BAD, ("p1.test", "chat"): GOOD})
+    _, status, headers = run(store, config, handler, BODY)
+    assert status == 200
+    assert store.trace(headers["X-Trace-Id"])["attempts"][0]["reason"] == REASON
+    assert store.model_cooldown("p0", "chat")["reason"] == "unoffered tool cooldown"
+    assert run(store, config, handler, BODY)[1] == 200
+    assert seen == [("p0.test", "chat"), ("p1.test", "chat"), ("p1.test", "chat")]
+
+
 def test_requests_without_tools_are_not_checked(store, monkeypatch):
     config = setup(store, monkeypatch)
     handler, seen = calls_to({("p0.test", "chat"): GOOD})

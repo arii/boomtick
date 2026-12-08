@@ -174,7 +174,7 @@ def test_google_sync_normalizes_listed_ids_for_tool_routing(store, monkeypatch):
         [google],
         handler,
         body={
-            "model": "route:default",
+            "model": f"google/models/{model}",
             "messages": [{"role": "user", "content": "hello"}],
             "tools": [{"type": "function", "function": {"name": "lookup"}}],
             "response_format": {"type": "json_schema"},
@@ -247,9 +247,9 @@ def test_cloudflare_sync_marks_documented_function_calling_model_tools(
             }
         ],
     }
-    _, status, headers = run(store, configuration, chat_handler, body)
-    assert status == 200 and headers["X-Provider-Used"] == "cloudflare"
-    assert upstream == ["@cf/ibm-granite/granite-4.0-h-micro"]
+    _, status, _ = run(store, configuration, chat_handler, body)
+    assert status == 503
+    assert upstream == []
 
 
 def test_sync_keeps_410_retired_static_model_out_across_syncs(store, monkeypatch):

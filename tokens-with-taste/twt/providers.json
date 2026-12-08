@@ -1,5 +1,5 @@
 {
-  "checked": "2026-11-16",
+  "checked": "2026-12-08",
   "providers": [
     {
       "id": "google",
@@ -76,7 +76,13 @@
           "source": "https://aistudio.google.com/docs/pricing"
         }
       },
-      "unverified": "Authenticated account availability, quota and billing: needs API key"
+      "unverified": "Authenticated account availability, quota and billing: needs API key",
+      "routing": {
+        "models/gemini-4-argon": "coding",
+        "models/gemini-4-carbon": "strong",
+        "models/gemini-4-neon": "strong",
+        "models/gemini-3.8-flash": "fast"
+      }
     },
     {
       "id": "groq",
@@ -114,7 +120,11 @@
           "source": "https://console.groq.com/docs/rate-limits"
         }
       },
-      "unverified": "Authenticated account availability, quota and billing: needs API key"
+      "unverified": "Authenticated account availability, quota and billing: needs API key",
+      "routing": {
+        "openai/gpt-oss-120b": "strong",
+        "openai/gpt-oss-20b": "fast"
+      }
     },
     {
       "id": "nvidia",
@@ -141,7 +151,8 @@
       },
       "unverified": "Authenticated account availability, quota and billing: needs API key",
       "public_models": true,
-      "free_prototyping": true
+      "free_prototyping": true,
+      "routing": {}
     },
     {
       "id": "openrouter",
@@ -168,7 +179,10 @@
       },
       "unverified": "Authenticated account availability, quota and billing: needs API key",
       "rpm": 20,
-      "public_models": true
+      "public_models": true,
+      "routing": {
+        "nvidia/nemotron-3.5-lightning:free": "fast"
+      }
     },
     {
       "id": "sambanova",
@@ -220,7 +234,11 @@
         }
       },
       "unverified": "Authenticated account availability, quota and billing: needs API key",
-      "public_models": true
+      "public_models": true,
+      "routing": {
+        "DeepSeek-V3.2": "coding",
+        "gpt-oss-120b": "strong"
+      }
     },
     {
       "id": "cloudflare",
@@ -284,7 +302,8 @@
         "CLOUDFLARE_ACCOUNT_ID"
       ],
       "discovery_blocked": "Cloudflare model listing path and response schema not verified",
-      "rpm": 300
+      "rpm": 300,
+      "routing": {}
     },
     {
       "id": "nebius",
@@ -304,7 +323,8 @@
           "source": "https://docs.tokenfactory.nebius.com/legal/legal-quick-guide"
         }
       },
-      "unverified": "Authenticated account availability, quota and billing: needs API key"
+      "unverified": "Authenticated account availability, quota and billing: needs API key",
+      "routing": {}
     },
     {
       "id": "openai",
@@ -314,7 +334,12 @@
       "default_disabled": true,
       "strict": false,
       "trains_on_free_tier": false,
-      "models": {}
+      "models": {},
+      "routing": {
+        "gpt-5.5": "coding",
+        "gpt-5.4": "strong",
+        "gpt-5.4-mini": "fast"
+      }
     },
     {
       "id": "runware",
@@ -346,7 +371,12 @@
         }
       },
       "unverified": "Per-model prices, output limits, tool support and data retention; authenticated account and billing: needs API key",
-      "discovery_blocked": "Runware model listing path and response schema not verified"
+      "discovery_blocked": "Runware model listing path and response schema not verified",
+      "routing": {
+        "moonshotai:kimi@k3": "coding",
+        "deepseek:v4@flash": "fast",
+        "zai:glm@5.3-flash": "fast"
+      }
     }
   ]
 }

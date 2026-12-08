@@ -107,7 +107,7 @@ def test_unpriced_runware_is_never_dispatched_under_a_cost_ceiling(store, monkey
             transport=httpx.MockTransport(forbidden)
         ) as client:
             return await Gateway(store, client, [runware()]).complete(
-                {**REQUEST, "max_tokens": 100}, max_cost=1.0
+                {**REQUEST, "model": "route:fast", "max_tokens": 100}, max_cost=1.0
             )
 
     _, status, headers = asyncio.run(scenario())
