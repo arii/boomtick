@@ -211,10 +211,14 @@ the next request reevaluates availability and cooldowns. Google and SambaNova
 models are not currently curated for aliases, but can still be requested by
 exact model ID under the normal account and capability checks.
 
-To verify hosted routing, sync and serve a separate loopback gateway with a fresh
-`TWT_DB` and `TWT_SESSION_CAP_USD=1`. With its port in `TWT_CANARY_PORT`,
-run `python -m pytest -s tests/test_live_curated_routes.py` from this directory.
-This opt-in check sends real requests with a $0.01 ceiling per request.
+To verify hosted routing and provider health, run
+`python -m pytest -s tests/test_live_curated_routes.py` from this directory.
+Set `TWT_CANARY_SOCKET` to the production gateway's private Unix socket, or
+`TWT_CANARY_PORT` to a separate synced loopback gateway. Verify that the
+gateway session cap is $1 before running. This opt-in check uses one fresh
+session and a $0.01 ceiling per request. It reports billing receipts for all
+four aliases and exact Nebius, NVIDIA and Google Gemini models; a failed probe
+fails its test without skipping the other probes.
 
 Response headers: `X-Trace-Id`, `X-Provider-Used`, `X-Cost-Usd`,
 `X-Audit-Flags` (comma-separated; empty when clean). Cost is a token-price
