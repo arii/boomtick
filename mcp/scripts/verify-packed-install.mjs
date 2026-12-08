@@ -64,7 +64,7 @@ try {
   const probe = `
     import { describeWorkflowRegistry, runWorkflowHandler } from "@arii/boomtick-mcp/dist/tools/run_workflow.js";
     const registry = await describeWorkflowRegistry();
-    const receipt = await runWorkflowHandler({ workflow: "echo", input: { message: "packed-ok", repeat: 2 } });
+    const receipt = await runWorkflowHandler({ workflow: "echo", message: "packed-ok", repeat: 2 });
     console.log(JSON.stringify({ registry, receipt }));
   `;
   const out = run("node", ["--input-type=module", "-e", probe], { cwd: installDir });

@@ -3,7 +3,7 @@ import { resolveRepo } from "../lib/gitRemote.js";
 import { runCommand } from "../lib/shell.js";
 import { getMergeConflictFiles } from "../lib/git.js";
 import { runTDCli } from "../lib/tdCli.js";
-import { GithubPrInputSchema, GithubPrSearchSchema, GithubPrResponseSchema } from "./contract.js";
+import { GithubPrInputSchema, GithubPrResponseSchema } from "./contract.js";
 
 export { GithubPrInputSchema };
 
@@ -17,17 +17,18 @@ export async function githubPrHandler(
   const targetRepo = resolveRepo(params.repo);
   const include = params.include ?? [];
 
-  // Search mode: explicit search object, never "prNumber omitted means search".
   if (params.search) {
-    const search = GithubPrSearchSchema.parse(params.search);
+    if (params.prNumber !== undefined) {
+      throw new Error("Pass prNumber (view) or search, not both");
+    }
     const tdArgs = [
       "gh", "search-prs",
-      "--state", search.state,
-      "--limit", search.limit.toString(),
+      "--state", params.searchState,
+      "--limit", params.searchLimit.toString(),
       "--repo", targetRepo,
     ];
-    if (search.labels && search.labels.length > 0) {
-      tdArgs.push("--labels", search.labels.join(","));
+    if (params.searchLabels?.length) {
+      tdArgs.push("--labels", params.searchLabels.join(","));
     }
     const output = await runTDCli(tdArgs, "list PRs");
     return GithubPrResponseSchema.parse({ status: "success", prs: output.prs });

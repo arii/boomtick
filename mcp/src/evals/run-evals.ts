@@ -25,7 +25,7 @@ async function runEvals() {
 
     console.log("\n3. GitHub PR Search (Dry Run):");
     try {
-      const prs = await githubPrHandler({ search: { state: "open", limit: 100 } });
+      const prs = await githubPrHandler({ search: true, searchState: "open", searchLimit: 100 });
       const prList = (prs as Record<string, unknown>).prs as unknown[] | null | undefined;
       console.log(`Found ${(prList ?? []).length} open PRs.`);
     } catch (e) {

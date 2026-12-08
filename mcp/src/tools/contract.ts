@@ -1820,50 +1820,16 @@ export const GithubPrDiffPayloadJsonSchema = {
   "type": "object"
 } as const;
 
-export const GithubPrInputSchema = z.object({ "prNumber": z.number().int().describe("PR to view. Required unless 'search' is given.").optional(), "repo": z.string().regex(new RegExp("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")).describe("The target repository override (e.g. org/repo).").optional(), "include": z.array(z.enum(["diff","reviews","commits","conflicts","ciLogs","workflowRuns"])).describe("View-mode sections to include in the response.").optional(), "search": z.any().describe("Search PRs instead of viewing one. Mutually exclusive with prNumber.").optional() }).describe("One tool for PR view (+ optional sections) and PR search.\n\nModes are explicit: pass `pr_number` to view one PR, or `search` to\nlist PRs — never implicit \"prNumber omitted means search\".");
+export const GithubPrInputSchema = z.object({ "prNumber": z.number().int().describe("PR to view. Required for PR view; omit when search is true.").optional(), "repo": z.string().regex(new RegExp("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")).describe("The target repository override (e.g. org/repo).").optional(), "include": z.array(z.enum(["diff","reviews","commits","conflicts","ciLogs","workflowRuns"])).describe("View-mode sections to include in the response.").optional(), "search": z.boolean().describe("Search PRs instead of viewing one. Mutually exclusive with prNumber.").default(false), "searchState": z.enum(["open","closed","all"]).describe("PR state filter when search is true.").default("open"), "searchLabels": z.array(z.string()).describe("Filter by labels when search is true.").optional(), "searchLimit": z.number().int().gte(1).lte(100).describe("Maximum PRs to return when search is true.").default(100) }).describe("One tool for PR view (+ optional sections) and PR search.\n\nModes are explicit: pass `pr_number` to view one PR, or `search` to\nlist PRs — never implicit \"prNumber omitted means search\".");
 
 export type GithubPrInput = z.infer<typeof GithubPrInputSchema>;
 
 export const GithubPrInputJsonSchema = {
-  "$defs": {
-    "GithubPrSearch": {
-      "properties": {
-        "state": {
-          "default": "open",
-          "description": "PR state filter.",
-          "enum": [
-            "open",
-            "closed",
-            "all"
-          ],
-          "title": "State",
-          "type": "string"
-        },
-        "labels": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "description": "Filter by labels."
-        },
-        "limit": {
-          "default": 100,
-          "description": "Maximum PRs to return.",
-          "maximum": 100,
-          "minimum": 1,
-          "title": "Limit",
-          "type": "integer"
-        }
-      },
-      "title": "GithubPrSearch",
-      "type": "object"
-    }
-  },
   "description": "One tool for PR view (+ optional sections) and PR search.\n\nModes are explicit: pass `pr_number` to view one PR, or `search` to\nlist PRs — never implicit \"prNumber omitted means search\".",
   "properties": {
     "prNumber": {
       "type": "integer",
-      "description": "PR to view. Required unless 'search' is given."
+      "description": "PR to view. Required for PR view; omit when search is true."
     },
     "repo": {
       "pattern": "^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$",
@@ -1887,8 +1853,36 @@ export const GithubPrInputJsonSchema = {
       "type": "array"
     },
     "search": {
-      "$ref": "#/$defs/GithubPrSearch",
-      "description": "Search PRs instead of viewing one. Mutually exclusive with prNumber."
+      "default": false,
+      "description": "Search PRs instead of viewing one. Mutually exclusive with prNumber.",
+      "title": "Search",
+      "type": "boolean"
+    },
+    "searchState": {
+      "default": "open",
+      "description": "PR state filter when search is true.",
+      "enum": [
+        "open",
+        "closed",
+        "all"
+      ],
+      "title": "Searchstate",
+      "type": "string"
+    },
+    "searchLabels": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "description": "Filter by labels when search is true."
+    },
+    "searchLimit": {
+      "default": 100,
+      "description": "Maximum PRs to return when search is true.",
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Searchlimit",
+      "type": "integer"
     }
   },
   "title": "GithubPrInput",
@@ -2134,52 +2128,6 @@ export const GithubPrResponseJsonSchema = {
     }
   },
   "title": "GithubPrResponse",
-  "type": "object"
-} as const;
-
-export const GithubPrSearchSchema = z.object({ "state": z.enum(["open","closed","all"]).describe("PR state filter.").default("open"), "labels": z.union([z.array(z.string()), z.null()]).describe("Filter by labels.").default(null), "limit": z.number().int().gte(1).lte(100).describe("Maximum PRs to return.").default(100) });
-
-export type GithubPrSearch = z.infer<typeof GithubPrSearchSchema>;
-
-export const GithubPrSearchJsonSchema = {
-  "properties": {
-    "state": {
-      "default": "open",
-      "description": "PR state filter.",
-      "enum": [
-        "open",
-        "closed",
-        "all"
-      ],
-      "title": "State",
-      "type": "string"
-    },
-    "labels": {
-      "anyOf": [
-        {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Filter by labels.",
-      "title": "Labels"
-    },
-    "limit": {
-      "default": 100,
-      "description": "Maximum PRs to return.",
-      "maximum": 100,
-      "minimum": 1,
-      "title": "Limit",
-      "type": "integer"
-    }
-  },
-  "title": "GithubPrSearch",
   "type": "object"
 } as const;
 
@@ -4035,21 +3983,33 @@ export const RunJobsResponseJsonSchema = {
   "type": "object"
 } as const;
 
-export const RunWorkflowInputSchema = z.object({ "workflow": z.string().describe("Registered workflow id (see the boomtick://workflows/registry resource for ids and input schemas)."), "input": z.record(z.string(), z.any()).describe("Workflow input object, validated against the per-workflow schema from the registry.").optional() });
+export const RunWorkflowInputSchema = z.object({ "workflow": z.string().describe("Registered workflow id (see the boomtick://workflows/registry resource for ids and input schemas)."), "message": z.string().min(1).describe("Required for echo: message to echo back.").optional(), "repeat": z.number().int().gte(1).lte(10).describe("Echo only: repeat count (default 1).").optional(), "text": z.string().min(1).describe("Required for structured_extract: text to extract fields from.").optional() }).strict();
 
 export type RunWorkflowInput = z.infer<typeof RunWorkflowInputSchema>;
 
 export const RunWorkflowInputJsonSchema = {
+  "additionalProperties": false,
   "properties": {
     "workflow": {
       "description": "Registered workflow id (see the boomtick://workflows/registry resource for ids and input schemas).",
       "title": "Workflow",
       "type": "string"
     },
-    "input": {
-      "additionalProperties": true,
-      "type": "object",
-      "description": "Workflow input object, validated against the per-workflow schema from the registry."
+    "message": {
+      "minLength": 1,
+      "type": "string",
+      "description": "Required for echo: message to echo back."
+    },
+    "repeat": {
+      "maximum": 10,
+      "minimum": 1,
+      "type": "integer",
+      "description": "Echo only: repeat count (default 1)."
+    },
+    "text": {
+      "minLength": 1,
+      "type": "string",
+      "description": "Required for structured_extract: text to extract fields from."
     }
   },
   "required": [

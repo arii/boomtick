@@ -23,10 +23,19 @@ export async function describeWorkflowRegistry(): Promise<unknown> {
   return registry.describe();
 }
 
-export async function runWorkflowHandler(input: RunWorkflowInput): Promise<RunWorkflowResponse> {
+export async function runWorkflowHandler({
+  workflow, message, repeat, text,
+}: RunWorkflowInput): Promise<RunWorkflowResponse> {
   const { runWorkflowGateway, registry } = await getGateway();
   try {
-    const receipt = await runWorkflowGateway(input, { registry });
+    if (workflow === "echo" && text != null) {
+      throw new Error("Use message and optional repeat for echo; text is for structured_extract.");
+    }
+    if (workflow === "structured_extract" && (message != null || repeat != null)) {
+      throw new Error("Use text for structured_extract; message and repeat are for echo.");
+    }
+    const input = { message: message ?? undefined, repeat: repeat ?? undefined, text: text ?? undefined };
+    const receipt = await runWorkflowGateway({ workflow, input }, { registry });
     return {
       message: null,
       code: null,
@@ -51,7 +60,7 @@ export async function runWorkflowHandler(input: RunWorkflowInput): Promise<RunWo
       message: null,
       code: null,
       status: "error",
-      workflow: input.workflow ?? null,
+      workflow,
       result: null,
       steps: [],
       tier: null,
