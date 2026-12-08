@@ -77,12 +77,7 @@
         }
       },
       "unverified": "Authenticated account availability, quota and billing: needs API key",
-      "routing": {
-        "models/gemini-4-argon": "coding",
-        "models/gemini-4-carbon": "strong",
-        "models/gemini-4-neon": "strong",
-        "models/gemini-3.8-flash": "fast"
-      }
+      "routing": {}
     },
     {
       "id": "groq",
@@ -235,10 +230,7 @@
       },
       "unverified": "Authenticated account availability, quota and billing: needs API key",
       "public_models": true,
-      "routing": {
-        "DeepSeek-V3.2": "coding",
-        "gpt-oss-120b": "strong"
-      }
+      "routing": {}
     },
     {
       "id": "cloudflare",
@@ -324,7 +316,10 @@
         }
       },
       "unverified": "Authenticated account availability, quota and billing: needs API key",
-      "routing": {}
+      "routing": {
+        "deepseek-ai/DeepSeek-V4-Pro-0813": "coding",
+        "MiniMaxAI/MiniMax-M3": "strong"
+      }
     },
     {
       "id": "openai",
