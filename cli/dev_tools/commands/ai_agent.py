@@ -3,6 +3,7 @@
 import glob
 import json
 import os
+import subprocess
 import sys
 import importlib.util
 from pathlib import Path
@@ -68,6 +69,40 @@ def review(ctx, pr_number, no_cache):
         f"Generated deterministic heuristic review for PR #{pr_number} (no model)",
         data=res,
     )
+
+
+@ai.command()
+@click.option("--session-id", required=True, help="Caller-supplied TwT session ID.")
+@click.option("--max-cost-usd", required=True, type=click.FloatRange(min=0))
+@click.pass_context
+def extract(ctx, session_id, max_cost_usd):
+    """Extract a summary and tags from stdin through the capped TwT workflow."""
+    text = sys.stdin.read()
+    if not text.strip():
+        err(ctx, "Provide text to extract on stdin.")
+
+    try:
+        completed = subprocess.run(
+            ["boomtick-mcp", "--extract"],
+            input=json.dumps(
+                {"text": text, "sessionId": session_id, "maxCostUsd": max_cost_usd}
+            ),
+            capture_output=True,
+            text=True,
+            timeout=100,
+        )
+    except FileNotFoundError:
+        err(ctx, "Install the current boomtick-mcp package to run td ai extract.")
+    except subprocess.TimeoutExpired:
+        err(ctx, "The boomtick-mcp extraction command timed out.")
+
+    try:
+        receipt = json.loads(completed.stdout)
+    except ValueError:
+        err(ctx, "boomtick-mcp returned no receipt; verify it supports --extract.")
+    if completed.returncode != 0 or receipt.get("status") != "success":
+        err(ctx, receipt.get("error") or "TwT extraction failed.", data=receipt)
+    out(ctx, json.dumps(receipt, indent=2), data=receipt)
 
 
 @ai.command(name="get-context")

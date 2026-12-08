@@ -3983,7 +3983,7 @@ export const RunJobsResponseJsonSchema = {
   "type": "object"
 } as const;
 
-export const RunWorkflowInputSchema = z.object({ "workflow": z.string().describe("Registered workflow id (see the boomtick://workflows/registry resource for ids and input schemas)."), "message": z.string().min(1).describe("Required for echo: message to echo back.").optional(), "repeat": z.number().int().gte(1).lte(10).describe("Echo only: repeat count (default 1).").optional(), "text": z.string().min(1).describe("Required for structured_extract: text to extract fields from.").optional() }).strict();
+export const RunWorkflowInputSchema = z.object({ "workflow": z.string().describe("Registered workflow id (see the boomtick://workflows/registry resource for ids and input schemas)."), "message": z.string().min(1).describe("Required for echo: message to echo back.").optional(), "repeat": z.number().int().gte(1).lte(10).describe("Echo only: repeat count (default 1).").optional(), "text": z.string().min(1).describe("Required for structured_extract: text to extract fields from.").optional(), "sessionId": z.string().regex(new RegExp("^[A-Za-z0-9_.-]{1,128}$")).describe("Required for structured_extract: caller-supplied TwT session ID.").optional(), "maxCostUsd": z.number().gte(0).describe("Required for structured_extract: maximum cost in USD for this request.").optional() }).strict();
 
 export type RunWorkflowInput = z.infer<typeof RunWorkflowInputSchema>;
 
@@ -4010,6 +4010,16 @@ export const RunWorkflowInputJsonSchema = {
       "minLength": 1,
       "type": "string",
       "description": "Required for structured_extract: text to extract fields from."
+    },
+    "sessionId": {
+      "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+      "type": "string",
+      "description": "Required for structured_extract: caller-supplied TwT session ID."
+    },
+    "maxCostUsd": {
+      "minimum": 0,
+      "type": "number",
+      "description": "Required for structured_extract: maximum cost in USD for this request."
     }
   },
   "required": [

@@ -396,6 +396,18 @@ class RunWorkflowInput(CamelCaseModel):
         description="Required for structured_extract: text to extract fields from.",
     )
 
+    session_id: Optional[str] = Field(
+        None,
+        pattern=r"^[A-Za-z0-9_.-]{1,128}$",
+        description="Required for structured_extract: caller-supplied TwT session ID.",
+    )
+    max_cost_usd: Optional[float] = Field(
+        None,
+        ge=0,
+        allow_inf_nan=False,
+        description="Required for structured_extract: maximum cost in USD for this request.",
+    )
+
 
 class WorkflowStepReceipt(BaseModel):
     # Receipts describe graph execution, not request payloads, so field

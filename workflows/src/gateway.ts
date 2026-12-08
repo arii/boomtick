@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AttemptRecord, ProviderChainExhaustedError, WorkflowValidationError } from "./errors.js";
+import { AttemptRecord, WorkflowValidationError } from "./errors.js";
 import { invokeWorkflow, formatZodIssues, validateWorkflowInput, WorkflowRegistry } from "./registry.js";
 
 // Standalone gateway envelope; the MCP handler maps flat tool arguments into it.
@@ -36,37 +36,24 @@ export async function runWorkflowGateway(rawInput: unknown, deps: GatewayDeps): 
   const definition = deps.registry.require(parsed.data.workflow);
   const validatedInput = validateWorkflowInput<Record<string, unknown>>(definition, parsed.data.input);
 
-  try {
-    const finalState = await invokeWorkflow(definition, validatedInput);
-    if (finalState.error) {
-      return {
-        status: "error",
-        workflow: definition.id,
-        result: null,
-        steps: finalState.steps,
-        tier: finalState.tier,
-        model: finalState.model,
-        error: finalState.error,
-      };
-    }
+  const finalState = await invokeWorkflow(definition, validatedInput);
+  if (finalState.error) {
     return {
-      status: "success",
+      status: "error",
       workflow: definition.id,
-      result: finalState.result ?? null,
+      result: null,
       steps: finalState.steps,
       tier: finalState.tier,
       model: finalState.model,
+      error: finalState.error,
     };
-  } catch (error) {
-    if (error instanceof ProviderChainExhaustedError) {
-      return {
-        status: "error",
-        workflow: definition.id,
-        result: null,
-        steps: error.attempts as AttemptRecord[],
-        error: error.message,
-      };
-    }
-    throw error;
   }
+  return {
+    status: "success",
+    workflow: definition.id,
+    result: finalState.result ?? null,
+    steps: finalState.steps,
+    tier: finalState.tier,
+    model: finalState.model,
+  };
 }
