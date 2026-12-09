@@ -81,6 +81,21 @@ Commit-tagged images are also available for reproducible builds (e.g. `ghcr.io/a
 
 #### 3. MCP Server via npm (`@arii/boomtick-mcp`)
 
+Before using the globally installed MCP in `remote-terminal-1` for a capped
+review, check it against a build from the intended BoomTick checkout. On
+`main`, update the checkout from `origin/main` first, then run:
+
+```bash
+pnpm --filter @arii/boomtick-mcp build
+installed_mcp="$(dirname "$(readlink -f "$(command -v boomtick-mcp)")")"
+diff -qr mcp/dist "$installed_mcp"
+```
+
+A nonzero diff means the global MCP is stale even if the package versions
+match. Rebuild the terminal image from the intended BoomTick revision before
+relying on its global executable. The CLI sends quote-only reviews through
+`--quote-review`, never through the dispatch-capable `--review` entry point.
+
 The Model Context Protocol (MCP) server enables AI agent environments (such as Claude Desktop or IDE extensions) to interact with Boomtick capabilities.
 
 ```bash

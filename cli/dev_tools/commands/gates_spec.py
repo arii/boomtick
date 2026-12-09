@@ -104,7 +104,7 @@ def _ledger_section_lines(body, *labels):
     return lines
 
 
-def _spec_checklist_items(body):
+def _spec_checklist_items(body, standard_markdown):
     """Checkbox acceptance criteria lines, or Done when bullets in Agent Ledger issues."""
     items = []
     for line in (body or "").splitlines():
@@ -116,13 +116,20 @@ def _spec_checklist_items(body):
             match = re.match(r"^\s*[-*]\s+(.+?)\s*$", line)
             if match:
                 items.append(match.group(1))
+    if standard_markdown:
+        for line in _spec_section_lines(
+            body, "acceptance criteria", "acceptance checklist", "definition of done"
+        ):
+            match = re.match(r"^\s*(?:[-*+]|\d+[.)])\s+(?!\[[ xX]\])(\S.*?)\s*$", line)
+            if match and match.group(1) not in items:
+                items.append(match.group(1))
     return items
 
 
 def _spec_fenced_commands(body):
     """Bash commands from fenced blocks in Verification, or Verify: lines in Agent Ledger issues."""
     lines = _spec_section_lines(
-        body, "verification", "verification commands", "validation"
+        body, "verify", "verification", "verification commands", "validation"
     )
     commands = []
     in_fence = False
@@ -179,7 +186,12 @@ def validate_issue_spec(ctx, file, repo_root):
                     title = line.strip()
                     break
         root = ls.repo_root_for(repo_root)
-        missing = spec.missing_headers(body)
+        problem = _spec_section_lines(body, "problem", "context", "problem statement")
+        scope_lines = _spec_section_lines(body, "scope")
+        standard_markdown = any(line.strip() for line in problem) and any(
+            line.strip() for line in scope_lines
+        )
+        missing = [] if standard_markdown else spec.missing_headers(body)
         scope = spec.scope_status(title + "\n" + body, root)
         forbidden_files = _spec_backtick_paths(body, "forbidden files", "forbidden")
         allowed_norm = {
@@ -204,8 +216,9 @@ def validate_issue_spec(ctx, file, repo_root):
                     os.path.relpath(os.path.join(dirpath, filename), root).lower()
                 )
         allowed_files = []
-        acceptance_criteria = _spec_checklist_items(body)
+        acceptance_criteria = _spec_checklist_items(body, standard_markdown)
         verification_commands = _spec_fenced_commands(body)
+        has_explicit_verification = bool(verification_commands)
         if not verification_commands:
             verification_commands = spec.detect_gates(root)
         errors = []
@@ -257,7 +270,9 @@ def validate_issue_spec(ctx, file, repo_root):
             errors.append("spec contains TODO/TBD placeholders")
         if not verification_commands:
             errors.append("no verification commands found")
-        if not acceptance_criteria:
+        if not acceptance_criteria and not (
+            standard_markdown and has_explicit_verification
+        ):
             errors.append("no acceptance criteria checklist found")
         data = {
             "valid": not errors,

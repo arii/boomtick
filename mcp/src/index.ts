@@ -6,7 +6,11 @@ import { RunWorkflowInputSchema } from "./tools/contract.js";
 import { runWorkflowHandler } from "./tools/run_workflow.js";
 
 async function main() {
-  if (process.argv[2] === "--extract") {
+  const [flag, ...extra] = process.argv.slice(2);
+  if (extra.length || (flag !== undefined && !["--extract", "--review", "--quote-review"].includes(flag))) {
+    throw new Error(`Unsupported boomtick-mcp arguments: ${process.argv.slice(2).join(" ")}`);
+  }
+  if (flag === "--extract") {
     const input = RunWorkflowInputSchema.parse({
       ...JSON.parse(await text(process.stdin)),
       workflow: "structured_extract",
@@ -17,10 +21,15 @@ async function main() {
     return;
   }
 
-  if (process.argv[2] === "--review") {
+  if (flag === "--review" || flag === "--quote-review") {
     try {
       const { reviewPatch } = await import("@arii/boomtick-workflows");
-      const result = await reviewPatch(JSON.parse(await text(process.stdin)));
+      const input: unknown = JSON.parse(await text(process.stdin));
+      const result = await reviewPatch(
+        flag === "--quote-review" && input && typeof input === "object"
+          ? { ...input, quoteOnly: true }
+          : input,
+      );
       console.log(JSON.stringify({ status: "success", result }));
     } catch (error) {
       console.log(JSON.stringify({

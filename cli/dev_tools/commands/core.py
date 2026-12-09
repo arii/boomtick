@@ -74,8 +74,6 @@ def json_option(f):
 
 CONTEXT_SETTINGS = {
     "help_option_names": ["-h", "--help"],
-    "ignore_unknown_options": True,
-    "allow_extra_args": True,
 }
 
 

@@ -187,3 +187,35 @@ def test_real_browser_fails_on_unreachable_target(tmp_path):
         assert pair["regressions"][0]["kind"] == "capture_error"
         assert pair["regressions"][0]["side"] == "head"
     assert "capture_error" in Path(report["markdown_path"]).read_text()
+
+
+def test_td_exit_code_matches_clean_report_in_text_mode(tmp_path):
+    (tmp_path / "index.html").write_text(CLEAN, encoding="utf-8")
+    (tmp_path / "sw.js").write_text(WORKER, encoding="utf-8")
+    with _serve(tmp_path) as base, _serve(tmp_path) as head:
+        result = subprocess.run(
+            [
+                "td",
+                "ux",
+                "diff",
+                "--base",
+                base,
+                "--head",
+                head,
+                "--routes",
+                "/",
+                "--out",
+                str(tmp_path / "reports"),
+                "--no-json",
+            ],
+            text=True,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "UX diff found no regressions." in result.stdout
+    report = json.loads(next((tmp_path / "reports").glob("*/report.json")).read_text())
+    assert report["status"] == "success"
+    assert len(report["pairs"]) == 2
+    assert not any(pair["regressions"] for pair in report["pairs"])
