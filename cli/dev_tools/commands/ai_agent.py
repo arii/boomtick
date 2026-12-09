@@ -56,27 +56,31 @@ def _run_twt(ctx, operation, payload):
     "--no-cache", is_flag=True, help="Fetch the PR patch without GitHub caching."
 )
 @click.option("--session-id", required=True, help="Caller-supplied TwT session ID.")
-@click.option("--max-cost-usd", required=True, type=click.FloatRange(min=0))
+@click.option(
+    "--max-cost-usd",
+    required=True,
+    type=click.FloatRange(min=0),
+    help="Total quoted budget for all review chunks.",
+)
 @click.pass_context
 def review(ctx, pr_number, repo, no_cache, session_id, max_cost_usd):
-    """Review the actual PR patch through capped TwT without posting to GitHub."""
+    """Review the full PR patch through capped TwT without posting to GitHub."""
     orch = ctx.obj["ORCHESTRATOR"]
     if no_cache:
         orch.no_cache = True
     try:
-        patch = orch.get_pr_diff_shapen(pr_number, repo=repo)
+        github = orch.github_for_repo(repo)
+        diff = github.fetch_pr_diff(pr_number, repo=repo)
+        files = github.fetch_pr_files(pr_number, repo=repo)
     except CLIError as failure:
         err(ctx, f"Cannot read PR #{pr_number}: {failure}")
-
-    if patch["isTruncated"]:
-        err(ctx, f"PR #{pr_number} exceeds the review diff size limit; not reviewed.")
 
     response = _run_twt(
         ctx,
         "review",
         {
-            "diff": patch["diffText"],
-            "files": [file["path"] for file in patch["files"]],
+            "diff": diff,
+            "files": [file["filename"] for file in files],
             "sessionId": session_id,
             "maxCostUsd": max_cost_usd,
         },

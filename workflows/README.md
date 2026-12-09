@@ -34,13 +34,14 @@ To review a real GitHub PR without posting or approving it:
 td ai review 123 --repo owner/repo --session-id "review-$(uuidgen)" --max-cost-usd 0.01
 ```
 
-The CLI asks a TwT gateway advertising `coding_cost_quote` whether the patch
-fits the per-request ceiling before sending any completion. It splits an
-oversized patch by file, or by changed lines if a single file cannot fit.
-Chunks share the same session and each has the supplied request ceiling.
+The CLI passes the full GitHub patch to a TwT gateway advertising
+`coding_cost_quote`. The planner quotes against a $0.05 per-request ceiling
+and splits oversized requests by file or by changed lines within a file.
+It checks the sum of all chunk quotes against `--max-cost-usd` before dispatch,
+then caps each request at its own quote. All chunks share a session.
 Every observation must cite a changed line from its own chunk. A successful
-review includes combined observations and a `receipts` array (trace, provider,
-model, settled cost, and files per chunk). A failed chunk fails the review
+review includes combined observations, `quotedTotalUsd`, and each chunk's files,
+trace, provider, model, quote and settled cost. A failed chunk fails the review
 and reports receipts collected before the failure. `--no-cache` bypasses
 cached GitHub inputs; the TwT review is never cached.
 
@@ -50,5 +51,6 @@ after building/installing the candidate MCP and making the candidate CLI
 available on PATH. It uses a dedicated session and a $0.01 ceiling for each call.
 Set `BOOMTICK_LIVE_REVIEW_REPO` and `BOOMTICK_LIVE_REVIEW_PR` to a repository
 and PR to include the live review test. Set `BOOMTICK_LIVE_REVIEW_CHUNKS=1`
-to require multiple chunks and `BOOMTICK_LIVE_REVIEW_CEILING` to set the
-approved per-request ceiling for that test.
+to require multiple chunks, `BOOMTICK_LIVE_REVIEW_MIN_PATCH_CHARS` to require
+a large patch, and `BOOMTICK_LIVE_REVIEW_CEILING` to set the approved total
+quoted review budget.

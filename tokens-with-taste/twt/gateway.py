@@ -612,6 +612,22 @@ def normalize_tool_schemas(tools, provider_id=None):
     return normalized
 
 
+def route_cost_bound(body, provider, model):
+    if (
+        provider["id"] != "openai"
+        and model["free"]
+        and model["input_price"] == 0
+        and model["output_price"] == 0
+    ):
+        return 0.0
+    payload = {**body, "model": model["id"]}
+    for field in ("provider_models", "provider_reasoning_effort", "routing_decision"):
+        payload.pop(field, None)
+    if payload.get("tools"):
+        payload["tools"] = normalize_tool_schemas(payload["tools"], provider["id"])
+    return cost_upper_bound(payload, model).get("cost_upper_bound_usd")
+
+
 THOUGHT_BLOCK_RE = re.compile(
     r"<thought>.*?</thought>|<thinking>.*?</thinking>", re.IGNORECASE | re.DOTALL
 )
@@ -849,9 +865,7 @@ class Gateway:
                         paid_block = "daily cap reached"
                         continue
                     if max_cost is not None:
-                        bound = cost_upper_bound(
-                            {**body, "model": model["id"]}, model
-                        ).get("cost_upper_bound_usd")
+                        bound = route_cost_bound(body, provider, model)
                         if bound is None or bound > max_cost:
                             ceiling_blocked = True
                             continue
@@ -1688,15 +1702,19 @@ def create_app(store=None, client=None, configuration=None):
             budget = daily_budget()
         except ValueError:
             return error_response("Invalid TWT_DAILY_BUDGET_USD", 500)
+        body = nonstreaming_body(body)
         choice, paid_block, ceiling_blocked, _ = gateway.select_strong(
             catalog_models(storage, gateway.providers),
-            nonstreaming_body(body),
+            body,
             request.headers.get("X-Privacy", "standard").lower(),
             max_cost,
             budget,
         )
         if choice:
-            return {"fits": True}
+            bound = route_cost_bound(body, *choice)
+            if bound is not None and bound <= max_cost:
+                return {"fits": True, "cost_upper_bound_usd": bound}
+            return {"fits": False}
         if ceiling_blocked and not paid_block:
             return {"fits": False}
         return error_response(paid_block or "No eligible coding model to quote", 503)

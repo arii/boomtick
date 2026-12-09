@@ -29,8 +29,7 @@ export async function connectTwt(
     throw new Error("TwT requires a Unix socket or a loopback HTTP endpoint without credentials.");
   }
 
-  const headers = { "X-Session-Id": sessionId, "X-Max-Cost-Usd": String(maxCostUsd) };
-  const send = (path: string, payload?: object) => new Promise<{
+  const send = (path: string, payload?: object, ceiling = maxCostUsd) => new Promise<{
     body: unknown;
     headers: IncomingHttpHeaders;
   }>((resolve, reject) => {
@@ -38,7 +37,7 @@ export async function connectTwt(
     const req = request(new URL(path, base), {
       socketPath,
       method: body ? "POST" : "GET",
-      headers: body ? { ...headers, "Content-Type": "application/json" } : undefined,
+      headers: body ? { "X-Session-Id": sessionId, "X-Max-Cost-Usd": String(ceiling), "Content-Type": "application/json" } : undefined,
       signal: AbortSignal.timeout(path === "chat/completions" ? 90_000 : 5_000),
     }, (response) => {
       const chunks: Buffer[] = [];
@@ -77,11 +76,15 @@ export async function connectTwt(
   return {
     quote: async (payload: object) => {
       const { body } = await send("chat/completions/quote", payload);
-      return z.object({ fits: z.boolean() }).parse(body).fits;
+      const quote = z.discriminatedUnion("fits", [
+        z.object({ fits: z.literal(false) }),
+        z.object({ fits: z.literal(true), cost_upper_bound_usd: twtCostCeilingSchema.max(maxCostUsd) }),
+      ]).parse(body);
+      return quote.fits ? quote.cost_upper_bound_usd : null;
     },
-    complete: async (payload: ReturnType<typeof twtPayload>) => {
-      const { body, headers } = await send("chat/completions", payload);
-      return parseCompletion(body, headers, maxCostUsd, payload.tool_choice.function.name);
+    complete: async (payload: ReturnType<typeof twtPayload>, ceiling = maxCostUsd) => {
+      const { body, headers } = await send("chat/completions", payload, ceiling);
+      return parseCompletion(body, headers, ceiling, payload.tool_choice.function.name);
     },
   };
 }
