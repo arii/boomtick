@@ -26,28 +26,30 @@ const tool = {
 export async function reviewPatch(raw: unknown) {
   const { diff, files, sessionId, maxCostUsd } = reviewInput.parse(raw);
   const changes: { path: string; excerpt: string }[] = [];
-  const patchWithIds = diff.split(/^diff --git /m).slice(1).map((patch) => {
+  const patchWithIds = diff.split(/^diff --git /m).slice(1).flatMap((patch) => {
     const lines = patch.split("\n");
     const start = lines.findIndex((line) => line.startsWith("@@ "));
-    if (start < 0) return patch;
+    if (start < 0) return [];
     const headers = lines.slice(0, start).map((line) => line.trimEnd());
     const path = files.find((file) => headers.includes(`+++ b/${file}`))
       ?? files.find((file) => headers.includes(`--- a/${file}`));
-    if (!path) return patch;
-    return lines.map((line, index) => {
-      if (index < start || !/^[+-]/.test(line) || !line.slice(1).trim()) return line;
+    if (!path) return [];
+    return [`File: ${path}`, ...lines.slice(start).flatMap((line) => {
+      if (line.startsWith("@@ ")) return [line];
+      if (!/^[+-]/.test(line)) return [];
+      if (!line.slice(1).trim()) return [line];
       changes.push({ path, excerpt: line.slice(1).trim() });
-      return `[${changes.length}] ${line}`;
-    }).join("\n");
-  }).join("\ndiff --git ");
+      return [`[${changes.length}] ${line}`];
+    })];
+  }).join("\n");
   if (!changes.length) {
     throw new Error("PR has no reviewable text changes.");
   }
   const call = await callTwt(tool, {
-    text: JSON.stringify({ files, diff: patchWithIds }),
+    text: patchWithIds,
     sessionId,
     maxCostUsd,
-  }, "Review this pull request for concrete regressions. Use only the supplied patch; do not claim tests passed or approve the PR. For each observation name the actual changed file and give the numeric changeId in brackets on the added or removed line it concerns. If no actionable problem is evident, include a note describing a specific change and what would need verification.", 1024);
+  }, "Review these changed lines for concrete regressions. Unchanged context is omitted. Do not infer missing code, claim tests passed, or approve the PR. For each observation use the file path and numeric changeId in brackets. If no actionable problem is evident, note a specific change and what would need verification.", { maxTokens: 4096, reasoningEffort: "none" });
 
   let observations;
   try {

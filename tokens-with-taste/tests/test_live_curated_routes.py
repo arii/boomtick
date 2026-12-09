@@ -5,6 +5,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+DEEPSEEK_CODING = "deepseek-ai/DeepSeek-V4-Pro-0813"
 MODELS = (
     "route:coding",
     "route:strong",
@@ -34,6 +35,61 @@ def gateway():
         trust_env=False,
     ) as client:
         yield client
+
+
+def test_live_output_exhaustion_does_not_cool_coding_model(gateway):
+    if os.environ.get("TWT_TEST_OUTPUT_EXHAUSTION") != "1":
+        pytest.skip("requires an isolated DeepSeek coding canary")
+    body = {
+        "model": "route:coding",
+        "messages": [
+            {
+                "role": "user",
+                "content": "Call record_canary with marker twt-ok. Do not answer in plain text.",
+            }
+        ],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "record_canary",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"marker": {"type": "string"}},
+                        "required": ["marker"],
+                    },
+                },
+            }
+        ],
+        "tool_choice": {"type": "function", "function": {"name": "record_canary"}},
+        "temperature": 0,
+    }
+    headers = {"X-Max-Cost-Usd": "0.05"}
+    exhausted = gateway.post(
+        "/chat/completions", json={**body, "max_tokens": 1}, headers=headers
+    )
+    assert exhausted.status_code == 502
+    (attempt,) = exhausted.json()["error"]["attempts"]
+    assert attempt["model"] == DEEPSEEK_CODING
+    assert "finish_reason length" in attempt["reason"]
+    recovered = gateway.post(
+        "/chat/completions", json={**body, "max_tokens": 4096}, headers=headers
+    )
+    assert recovered.status_code == 200
+    assert recovered.json()["model"] == DEEPSEEK_CODING
+    (call,) = recovered.json()["choices"][0]["message"]["tool_calls"]
+    assert call["function"]["name"] == "record_canary"
+    assert json.loads(call["function"]["arguments"]) == {"marker": "twt-ok"}
+    for response in (exhausted, recovered):
+        trace = response.headers["X-Trace-Id"]
+        (receipt,) = gateway.post("/receipts", json={"trace_ids": [trace]}).json()[
+            "receipts"
+        ]
+        assert receipt["http_status"] == response.status_code
+        assert receipt["cost_complete"] and 0 <= receipt["cost_usd"] <= 0.05
+        print(
+            f"HTTP {response.status_code}: trace {trace}, USD {receipt['cost_usd']:.8f}"
+        )
 
 
 @pytest.mark.parametrize("route", MODELS)

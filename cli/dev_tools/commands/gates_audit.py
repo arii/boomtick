@@ -1,31 +1,114 @@
 """Code-audit and impact-analysis gate commands."""
 
+import json
 import os
-import sys
 import re
+import sys
 from pathlib import Path
+
 import click
+
+from dev_tools.commands.core import (
+    _gate_json_option,
+    _handle_unexpected_error,
+    cli,
+    out,
+)
 from dev_tools.services.worktrees import default_branch
 from dev_tools.utils import CLIError, run_command
-from dev_tools.commands.core import _gate_json_option
-from dev_tools.commands.core import _handle_unexpected_error
-from dev_tools.commands.core import cli
-from dev_tools.commands.core import out
 
 
-def _worktree_changed_files(worktree):
-    """Paths changed vs the remote default branch (relative, sorted)."""
-    base = f"origin/{default_branch(worktree)}"
-    res = run_command(
-        ["git", "diff", "--name-only", base, "--", "."],
-        check=False,
+def _worktree_base(worktree):
+    return run_command(
+        ["git", "merge-base", f"origin/{default_branch(worktree)}", "HEAD"],
         cwd=worktree,
     )
-    if res.returncode != 0:
-        raise CLIError(
-            f"git diff {base} failed in {worktree}: {res.stderr or res.stdout}"
+
+
+def _git_paths(worktree, args):
+    result = run_command(["git", *args, "-z", "--", "."], check=False, cwd=worktree)
+    if result.returncode != 0:
+        raise CLIError(f"git {args[0]} failed in {worktree}: {result.stderr}")
+    return result.stdout.split("\0")[:-1]
+
+
+def _untracked_files(worktree):
+    return set(_git_paths(worktree, ["ls-files", "--others", "--exclude-standard"]))
+
+
+def _worktree_changed_files(worktree, *, include_untracked=True):
+    """Tracked and untracked paths changed since the branch point."""
+    base = _worktree_base(worktree)
+    tracked = set(_git_paths(worktree, ["diff", "--name-only", "--no-renames", base]))
+    return sorted(
+        tracked | _untracked_files(worktree) if include_untracked else tracked
+    )
+
+
+def _changed_lines(worktree):
+    base = _worktree_base(worktree)
+    paths = iter(
+        _git_paths(worktree, ["diff", "--name-status", "--find-renames", base])
+    )
+    lines = {}
+    for status in paths:
+        old_path = next(paths)
+        path = next(paths) if status.startswith("R") else old_path
+        if status == "D":
+            continue
+        pathspecs = [old_path, path] if old_path != path else [path]
+        patch = run_command(
+            [
+                "git",
+                "--literal-pathspecs",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--find-renames",
+                "--unified=0",
+                base,
+                "--",
+                *pathspecs,
+            ],
+            cwd=worktree,
         )
-    return sorted(p for p in (res.stdout or "").splitlines() if p.strip())
+        lines[path] = set()
+        for match in re.finditer(
+            r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", patch, re.MULTILINE
+        ):
+            start = int(match[1])
+            lines[path].update(range(start, start + int(match[2] or "1")))
+    return lines | dict.fromkeys(_untracked_files(worktree))
+
+
+def _is_changed_line(changed, path, line):
+    return path in changed and (changed[path] is None or line in changed[path])
+
+
+def _slop_findings(worktree, script, changed):
+    scanner = """
+import contextlib
+import json
+import runpy
+import sys
+
+with contextlib.redirect_stdout(sys.stderr):
+    auditor = runpy.run_path(sys.argv[1])["AISlopAuditor"](root_dir=".")
+    auditor.search_violations()
+json.dump(auditor.violations, sys.stdout)
+"""
+    output = run_command([sys.executable, "-c", scanner, script], cwd=worktree)
+    return [
+        {
+            "file": finding["file"],
+            "line": int(finding["line"]),
+            "term": finding["term"],
+            "category": finding["category"],
+        }
+        for finding in json.loads(output)
+        if _is_changed_line(changed, finding["file"], int(finding["line"]))
+    ]
 
 
 def _td_package_root():
@@ -67,10 +150,10 @@ def audit_code_gate(ctx, worktree):
     from dev_tools.services.ast_audit import ASTAuditor
 
     try:
-        changed = _worktree_changed_files(worktree)
+        changed = _changed_lines(worktree)
         code_files = [
             p
-            for p in changed
+            for p in changed.keys()
             if p.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts"))
         ]
         auditor = ASTAuditor()
@@ -83,6 +166,8 @@ def audit_code_gate(ctx, worktree):
                 with open(full, encoding="utf-8", errors="ignore") as handle:
                     code = handle.read()
                 for finding in auditor.audit_file(rel, code) or []:
+                    if not _is_changed_line(changed, rel, finding.get("line")):
+                        continue
                     ast_violations.append(
                         {
                             "file": rel,
@@ -102,18 +187,7 @@ def audit_code_gate(ctx, worktree):
             worktree_only=True,
         )
         if slop_script:
-            res = run_command(
-                ["python3", slop_script], check=False, cwd=worktree, log_on_error=False
-            )
-            output = res.stdout or ""
-            if res.returncode != 0:
-                slop_findings.append(
-                    {
-                        "script": os.path.basename(slop_script),
-                        "exit_code": res.returncode,
-                        "summary": output.strip()[-2000:],
-                    }
-                )
+            slop_findings = _slop_findings(worktree, slop_script, changed)
         suppressions_added = []
         suppression_script = _resolve_audit_script(
             worktree, os.path.join("scripts", "check-suppression-inventory.mjs")
@@ -274,7 +348,7 @@ def audit_impact_gate(ctx, worktree, top_k, preview_url):
     try:
         changed = [
             p
-            for p in _worktree_changed_files(worktree)
+            for p in _worktree_changed_files(worktree, include_untracked=False)
             if not p.startswith((".td_rag/", ".worktrees/"))
         ]
         auditor = ASTAuditor()

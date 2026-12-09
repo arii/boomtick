@@ -3,6 +3,7 @@
 
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -273,6 +274,29 @@ def test_verify_scope_pass_and_violation(tmp_path):
     assert result.exit_code == 1, result.output
     data = json.loads(result.output)
     assert data["violations"] == ["src/admin.py"]
+
+
+def test_scope_includes_untracked_files_and_honors_explicit_paths(tmp_path):
+    root = _worktree(tmp_path)
+    nested = root / "src" / "features" / "new.tsx"
+    nested.parent.mkdir()
+    nested.write_text("export {};\n")
+    (root / "vite.config.ts").write_text("export default {};\n")
+    (root / "notes.md").write_text("unexpected\n")
+    spec = tmp_path / "scope.md"
+    spec.write_text("### Allowed Files\n- `vite.config.ts`\n- `src/features/`\n")
+    result = CliRunner().invoke(
+        cli,
+        ["verify-scope", "--spec-file", str(spec), "--worktree", str(root), "--json"],
+    )
+    assert result.exit_code == 1, result.output
+    data = json.loads(result.output)
+    assert data["modified_files"] == [
+        "notes.md",
+        "src/features/new.tsx",
+        "vite.config.ts",
+    ]
+    assert data["violations"] == ["notes.md"]
 
 
 def test_verify_scope_auto_revert(tmp_path):
@@ -546,6 +570,42 @@ def test_audit_code_skips_slang_without_config(tmp_path):
         "suppressions_added",
         "ast_violations",
     }
+
+
+def test_audit_reports_only_new_ast_and_slop_findings(tmp_path):
+    root = _worktree(tmp_path)
+    agents = root / ".agents"
+    (agents / "scripts").mkdir(parents=True)
+    (agents / "audit.config.yaml").write_text(
+        "categories:\n  filler:\n    terms: [actually]\n"
+    )
+    scanner = Path(__file__).resolve().parents[2] / ".agents/scripts/audit-ai-slop.py"
+    (agents / "scripts/audit-ai-slop.py").write_bytes(scanner.read_bytes())
+    source = root / "src/widget.tsx"
+    original = '// actually old\nexport const Old = () => <img className="old" />;\n'
+    source.write_text(original)
+    _git(root, "add", ".agents", "src/widget.tsx")
+    _git(root, "commit", "-qm", "existing findings")
+    _git(root, "fetch", "-q", "origin")
+    args = ["audit-code", "--worktree", str(root), "--json"]
+    source.write_text("\n" + original)
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["passed"] is True
+
+    (root / "src/new.tsx").write_text(
+        '// actually new\nexport const New = () => <img className="new" />;\n'
+    )
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 1, result.output
+    data = json.loads(result.output)
+    assert data["passed"] is False
+    assert [(f["file"], f["line"]) for f in data["slop_findings"]] == [
+        ("src/new.tsx", 1)
+    ]
+    assert [(f["file"], f["line"]) for f in data["ast_violations"]] == [
+        ("src/new.tsx", 2)
+    ]
 
 
 def test_scope_path_extraction_ignores_explanatory_identifiers():

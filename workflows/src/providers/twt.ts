@@ -19,7 +19,7 @@ export async function callTwt(
   tool: { name: string; description: string; parameters: object },
   input: { text: string; sessionId: string; maxCostUsd: number },
   instructions: string,
-  maxTokens: number,
+  options: { maxTokens: number; reasoningEffort?: "none" },
 ) {
   const { text, sessionId, maxCostUsd } = input;
   const base = new URL((process.env.TWT_BASE_URL ?? "http://127.0.0.1:8000/v1").replace(/\/+$/, "") + "/");
@@ -79,7 +79,8 @@ export async function callTwt(
     ],
     tools: [{ type: "function", function: tool }],
     tool_choice: { type: "function", function: { name: tool.name } },
-    max_tokens: maxTokens,
+    max_tokens: options.maxTokens,
+    ...(options.reasoningEffort && { reasoning_effort: options.reasoningEffort }),
     temperature: 0,
   });
   const traceId = z.uuid().parse(receiptHeaders["x-trace-id"]);
