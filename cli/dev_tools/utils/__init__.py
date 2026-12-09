@@ -261,8 +261,9 @@ class DiskCache:
     """Lightweight disk-based cache for JSON-serializable data."""
 
     def __init__(self, subdir: str = "cache", no_cache: bool = False):
-        self.cache_dir = get_or_create_log_dir(subdir)
-        # Use explicit parameter or TD_NO_CACHE to bypass the cache
+        xdg_cache = Path(os.environ.get("XDG_CACHE_HOME", ""))
+        cache_home = xdg_cache if xdg_cache.is_absolute() else Path.home() / ".cache"
+        self.cache_dir = cache_home / "boomtick" / subdir
         self.no_cache = no_cache or os.environ.get("TD_NO_CACHE") == "true"
 
     def _get_path(self, key: str) -> Path:
@@ -303,6 +304,7 @@ class DiskCache:
         }
 
         try:
+            self.cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             with path.open("w") as f:
                 json.dump(data, f)
         except Exception as e:
@@ -318,6 +320,8 @@ class DiskCache:
 
     def clear(self):
         """Clears all cached items in this subdir without removing the directory."""
+        if not self.cache_dir.is_dir():
+            return
         try:
             for file_path in Path(self.cache_dir).iterdir():
                 if file_path.is_file():

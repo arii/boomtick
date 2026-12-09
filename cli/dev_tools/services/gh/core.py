@@ -1,5 +1,6 @@
 """GitHub client core: auth, transport, and repo helpers."""
 
+import hashlib
 import json
 import os
 import re
@@ -58,6 +59,7 @@ class GitHubCoreMixin:
             }
         )
         self._branch_cache: Dict[str, bool] = {}
+        self._cache_scope = hashlib.sha256(self.token.encode("utf-8")).hexdigest()
         self._cache = dev_tools.services.github.DiskCache(
             subdir="github", no_cache=no_cache
         )
@@ -248,8 +250,8 @@ class GitHubCoreMixin:
     ) -> Any:
         url = f"{self.base_url}{path}"
 
-        # Cache key based on request details
-        cache_key = f"{method}:{path}:{json.dumps(params, sort_keys=True) if params else ''}:{accept}:{is_text}"
+        # Separate responses fetched under different GitHub credentials.
+        cache_key = f"{self._cache_scope}:{method}:{path}:{json.dumps(params, sort_keys=True) if params else ''}:{accept}:{is_text}"
 
         if method == "GET":
             cached_val = self._cache.get(cache_key)

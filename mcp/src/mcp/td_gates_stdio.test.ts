@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -71,5 +71,45 @@ it("validates standard issue Markdown and rejects missing scope over MCP stdio",
   } finally {
     await client.close();
     await rm(repo, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it.skipIf(process.env.BOOMTICK_LIVE_GITHUB !== "1")("reads a GitHub issue over stdio without changing the checkout", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "td-github-issue-"));
+  const repo = join(dir, "checkout");
+  const cache = join(dir, "cache");
+  const client = new Client({ name: "github-issue-integration", version: "1" });
+  try {
+    await mkdir(repo);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    git("init", "--quiet");
+    const status = () => git("status", "--porcelain=v1", "--untracked-files=all", "--ignored");
+    const before = status();
+    const cli = fileURLToPath(new URL("../../../cli", import.meta.url));
+    await client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: ["--import", import.meta.resolve("tsx"), entry],
+      cwd: repo,
+      env: {
+        ...process.env,
+        MCP_TRANSPORT: "stdio",
+        PYTHONPATH: [cli, process.env.PYTHONPATH].filter(Boolean).join(delimiter),
+        XDG_CACHE_HOME: cache,
+        TD_NO_CACHE: "false",
+      },
+    }));
+    const result = await client.callTool({
+      name: "github_issue",
+      arguments: { repo: "microsoft/vscode", issueNumber: 1 },
+    });
+    expect(status()).toBe(before);
+    expect(result.structuredContent, JSON.stringify(result)).toMatchObject({
+      status: "success",
+      issue: { number: 1, htmlUrl: "https://github.com/microsoft/vscode/issues/1" },
+    });
+    expect(await readdir(join(cache, "boomtick", "github"))).not.toHaveLength(0);
+  } finally {
+    await client.close();
+    await rm(dir, { recursive: true, force: true });
   }
 }, 30_000);
