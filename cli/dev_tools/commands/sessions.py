@@ -14,6 +14,7 @@ from dev_tools.commands.core import _handle_unexpected_error
 from dev_tools.commands.core import cli
 from dev_tools.commands.core import err
 from dev_tools.commands.core import out
+from dev_tools.services.ux_diff import DEFAULT_VIEWPORTS
 
 
 # ==========================================
@@ -91,6 +92,39 @@ def ux_capture(
     )
     if not result["complete"]:
         ctx.exit(1)
+
+
+@ux.command(name="diff")
+@click.option("--base", required=True, help="Already-served base revision URL")
+@click.option("--head", required=True, help="Already-served head revision URL")
+@click.option("--routes", required=True, help="Comma-separated root-relative routes")
+@click.option("--viewports", default=DEFAULT_VIEWPORTS, show_default=True)
+@click.option(
+    "--out",
+    "output_dir",
+    default="artifacts/ux-diff",
+    show_default=True,
+    type=click.Path(file_okay=False),
+)
+@_gate_json_option
+@click.pass_context
+def ux_diff(ctx, base, head, routes, viewports, output_dir):
+    """Compare served revisions with Playwright screenshots and UX/SEO checks."""
+    from pathlib import Path
+    from dev_tools.services.ux_diff import compare_revisions
+
+    try:
+        result = compare_revisions(base, head, routes, viewports, Path(output_dir))
+    except ValueError as exc:
+        raise click.BadParameter(str(exc)) from exc
+    report = result["markdown_path"]
+    if result["status"] == "error":
+        err(
+            ctx,
+            f"UX diff found regressions or capture failures. Report: {report}",
+            data=result,
+        )
+    out(ctx, f"UX diff found no regressions. Report: {report}", data=result)
 
 
 @ux.command()
