@@ -43,7 +43,10 @@ then caps each request at its own quote. All chunks share a session.
 Use `--quote-only` to run the same budget check and report planned chunks
 without dispatching any completion. Every observation must cite a changed line
 or file-level entry from its own chunk; file-level entries are verification notes,
-not line-level findings. A successful
+not line-level findings. Ungrounded findings are discarded and reported as
+`droppedFindings` in the review and each chunk receipt, even if none remain.
+A grounded error yields `Not Approved`; all other completed reviews yield
+`Review Required`. The workflow never approves a PR. A successful
 review includes combined observations, `quotedTotalUsd`, and each chunk's files,
 trace, provider, model, quote and settled cost. A failed chunk fails the review
 and reports receipts collected before the failure. `--no-cache` bypasses
