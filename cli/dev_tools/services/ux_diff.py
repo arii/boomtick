@@ -154,17 +154,12 @@ def _compare(before, after):
                     "detail": snapshot["capture_error"],
                 }
             )
+        elif snapshot["http_status"] >= 400:
+            issues.append(
+                {"kind": "http_status", "side": side, "status": snapshot["http_status"]}
+            )
     if issues:
         return issues, {}
-
-    if after["http_status"] >= 400:
-        issues.append(
-            {
-                "kind": "http_status",
-                "base": before["http_status"],
-                "head": after["http_status"],
-            }
-        )
     if (
         after["scroll_width"] > after["inner_width"]
         and before["scroll_width"] <= before["inner_width"]

@@ -66,6 +66,14 @@ it.skipIf(process.env.BOOMTICK_LIVE_UX_DIFF !== "1")("reports clean and regresse
         expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
       }
     }
+    for (const [base, head] of [[`${origin}/missing`, `${origin}/head`], [`${origin}/base`, "http://127.0.0.1:0"]]) {
+      const result = await client.callTool({
+        name: "td_ux_diff",
+        arguments: { base, head, routes: "/demo", viewports: "390x844", outputDir },
+      }, undefined, { timeout: 60_000 });
+      expect(result.isError).toBe(true);
+      expect(TdUxDiffResponseSchema.parse(result.structuredContent)).toMatchObject({ status: "error", exitCode: 1 });
+    }
   } finally {
     await client.close();
     http.close();

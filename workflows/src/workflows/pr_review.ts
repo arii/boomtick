@@ -16,6 +16,7 @@ const reviewOutput = z.object({
   observations: z.array(z.object({
     path: z.string().min(1),
     changeId: z.number().int().positive(),
+    excerpt: z.string().min(1),
     assessment: z.string().trim().min(1),
     severity: z.enum(["note", "warning", "error"]),
   })).min(1).max(4),
@@ -38,6 +39,7 @@ type FileChanges = {
   path: string;
   summary?: SummaryReason;
   lines: { id: number; hunk: string | null; text: string }[];
+  hunks?: Map<string, { text: string; id?: number }[]>;
 };
 
 function summaryReason(path: string, headers: string[]): SummaryReason | undefined {
@@ -66,12 +68,19 @@ export function groupChanges(diff: string, files: string[]): FileChanges[] {
       lines: [{ id: ++id, hunk: null, text: `File-level change: ${summary}; line diff omitted.` }],
     }];
     if (start < 0) return [];
-    const group: FileChanges = { path, lines: [] };
-    let hunk = lines[start];
-    for (const line of lines.slice(start + 1)) {
-      if (line.startsWith("@@ ")) hunk = line;
-      if (/^[+-]/.test(line) && line.slice(1).trim()) {
-        group.lines.push({ id: ++id, hunk, text: line });
+    const group: FileChanges = { path, lines: [], hunks: new Map() };
+    let hunk = "";
+    for (const text of lines.slice(start)) {
+      if (text.startsWith("@@ ")) {
+        hunk = text;
+        group.hunks!.set(hunk, []);
+      } else if (/^[ +-]/.test(text)) {
+        if (text[0] !== " " && text.slice(1).trim()) {
+          group.lines.push({ id: ++id, hunk, text });
+          group.hunks!.get(hunk)!.push({ id, text });
+        } else {
+          group.hunks!.get(hunk)!.push({ text });
+        }
       }
     }
     return group.lines.length ? [group] : [];
@@ -79,14 +88,12 @@ export function groupChanges(diff: string, files: string[]): FileChanges[] {
 }
 
 function formatGroups(groups: FileChanges[]) {
-  return groups.flatMap(({ path, lines }) => {
-    let hunk;
-    const text = [`File: ${path}`];
-    for (const line of lines) {
-      if (line.hunk !== null && line.hunk !== hunk) text.push(hunk = line.hunk);
-      text.push(`[${line.id}] ${line.text}`);
-    }
-    return text;
+  return groups.flatMap(({ path, lines, hunks }) => {
+    const format = ({ id, text }: { id?: number; text: string }) => id === undefined ? text : `[${id}] ${text}`;
+    const headers = [...new Set(lines.flatMap(({ hunk }) => hunk === null ? [] : [hunk]))];
+    return [`File: ${path}`, ...(
+      headers.length ? headers.flatMap((header) => [header, ...hunks!.get(header)!.map(format)]) : lines.map(format)
+    )];
   }).join("\n");
 }
 
@@ -100,7 +107,7 @@ export async function reviewPatch(raw: unknown) {
   const chunks: { payload: ReturnType<typeof twtPayload>; groups: FileChanges[]; quotedCostUsd: number }[] = [];
   async function plan(batch: FileChanges[]): Promise<void> {
     const payload = twtPayload(tool, formatGroups(batch),
-      "Review changed lines for concrete regressions. File-level entries omit line contents; cite them only for verification notes, not inferred defects. Do not infer missing code, claim tests passed, or approve the PR. For each observation use the file path and numeric changeId in brackets. If no actionable problem is evident, note a specific change and what would need verification.",
+      "Review the complete supplied hunks for concrete regressions. Use exact path, numeric changeId and an exact excerpt copied from that ID (include the leading + or -, omit the [ID]). Explain how the cited change causes the defect, not just a concern. For test assertions, follow execution in the new version (context and + lines), including the last assignment, selection or state transition before the assertion. Do not assume code or test steps outside the supplied hunks. If required context is missing, report a verification note, not a warning or error. File-level entries can only be notes (copy their full text as excerpt). Do not claim tests passed or approve the PR.",
       { maxTokens: 4096, reasoningEffort: "none" });
     const quotedCostUsd = await client.quote(payload);
     if (quotedCostUsd !== null) {
@@ -113,13 +120,14 @@ export async function reviewPatch(raw: unknown) {
       await plan(batch.slice(middle));
       return;
     }
-    const [{ path, lines }] = batch;
-    if (lines.length === 1) {
-      throw new Error(`TwT review ceiling cannot fit change [${lines[0].id}] in ${path}; no chunks sent.`);
+    const [group] = batch;
+    const headers = [...new Set(group.lines.map(({ hunk }) => hunk))];
+    if (headers.length === 1) {
+      throw new Error(`TwT review ceiling cannot fit a complete hunk in ${group.path}; no chunks sent.`);
     }
-    const middle = Math.floor(lines.length / 2);
-    await plan([{ path, lines: lines.slice(0, middle) }]);
-    await plan([{ path, lines: lines.slice(middle) }]);
+    const first = new Set(headers.slice(0, Math.floor(headers.length / 2)));
+    await plan([{ ...group, lines: group.lines.filter(({ hunk }) => first.has(hunk)) }]);
+    await plan([{ ...group, lines: group.lines.filter(({ hunk }) => !first.has(hunk)) }]);
   }
   await plan(groups);
   const quotedTotalUsd = chunks.reduce((sum, chunk) =>
@@ -152,14 +160,13 @@ export async function reviewPatch(raw: unknown) {
         throw new Error(`TwT review failed output validation (trace ${receipt.traceId}).`);
       }
       const changes = new Map(chunk.groups.flatMap(({ path, lines }) =>
-        lines.map(({ id, text, hunk }) => [id, { path, excerpt: hunk === null ? text : text.slice(1).trim(), fileLevel: hunk === null }] as const)));
-      grounded.push(...observations.map(({ path, changeId, assessment, severity }) => {
+        lines.map(({ id, text, hunk }) => [id, { path, excerpt: text, hunk }] as const)));
+      grounded.push(...observations.map(({ path, changeId, excerpt, assessment, severity }) => {
         const change = changes.get(changeId);
-        if (!change || change.path !== path) {
+        if (!change || change.path !== path || change.excerpt !== excerpt) {
           throw new Error(`TwT review supplied unverified patch evidence (trace ${receipt.traceId}).`);
         }
-        const { fileLevel, ...evidence } = change;
-        return { ...evidence, assessment, severity: fileLevel ? "note" : severity };
+        return { ...change, changeId, assessment, severity: change.hunk === null ? "note" : severity };
       }));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -169,7 +176,8 @@ export async function reviewPatch(raw: unknown) {
 
   return {
     recommendation: grounded.some(({ severity }) => severity === "error") ? "Not Approved" : "Review Required",
-    reviewComment: grounded.map(({ path, assessment }) => `${path}: ${assessment}`).join("\n"),
+    reviewComment: grounded.map(({ path, hunk, excerpt, assessment }) =>
+      `${path}${hunk ? ` ${hunk}` : ""}: ${excerpt}\n${assessment}`).join("\n"),
     findings: grounded.filter(({ severity }) => severity !== "note"),
     observations: grounded,
     reviewMode: "twt",
