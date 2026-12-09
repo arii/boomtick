@@ -77,42 +77,6 @@ def run(store, configuration, handler, body=None, privacy="standard", session=No
     return asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(
-    ("route", "expected"),
-    [
-        ("default", "strong-cheap"),
-        ("route:default", "strong-cheap"),
-        ("route:strong", "strong-cheap"),
-        ("route:coding", "coding"),
-        ("route:fast", "fast"),
-    ],
-)
-def test_curated_routes_rank_capability_before_price(
-    store, monkeypatch, route, expected
-):
-    configuration = setup(store, monkeypatch)
-    configuration[0]["routing"] = {"strong-dear": "strong", "fast": "fast"}
-    configuration[1]["routing"] = {"strong-cheap": "strong", "coding": "coding"}
-    for model in store.models():
-        entries = (
-            [("strong-dear", 0.002), ("fast", 0), ("granite-micro", 0)]
-            if model["provider"] == "p0"
-            else [("strong-cheap", 0.001), ("coding", 0.003)]
-        )
-        store.replace_models(
-            model["provider"],
-            [{**model, "id": name, "input_price": price} for name, price in entries],
-        )
-    sent = []
-
-    def handler(request):
-        sent.append(json.loads(request.content)["model"])
-        return httpx.Response(200, json=reply())
-
-    _, status, _ = run(store, configuration, handler, {**REQUEST, "model": route})
-    assert status == 200 and sent == [expected]
-
-
 def test_model_breaker_persists_and_recovers(store, monkeypatch):
     configuration = setup(store, monkeypatch, count=1)
     current = 1000

@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from .audit import flags_for, usage
 from .catalog import (
     base_url,
+    capability_tier,
     catalog_models,
     configured_providers,
     disabled_providers,
@@ -84,10 +85,6 @@ ROUTE_TIERS = {
     "route:strong": "strong",
     "route:fast": "fast",
 }
-WEAK_VARIANT = re.compile(
-    r"(?<![a-z0-9])(?:lite|nano|micro|guard|safeguard|gemma\d*|granite\d*)(?![a-z0-9])",
-    re.IGNORECASE,
-)
 GOOGLE_SIGNATURE_CACHE_SIZE = 1024
 # Blended USD per token used only to order paid models: input-heavy agent traffic.
 BLENDED_INPUT_WEIGHT = 0.8
@@ -192,9 +189,10 @@ def eligible_models(catalog, provider, body):
     requested = body.get("model", "default")
     routes = provider.get("routing")
     if requested in ROUTE_TIERS and routes is not None:
-        candidates = [
-            m for m in candidates if routes.get(m["id"]) == ROUTE_TIERS[requested]
-        ]
+        tier = ROUTE_TIERS[requested]
+        if tier not in routes:
+            return []
+        candidates = [m for m in candidates if capability_tier(m) == tier]
     if requested in ROUTE_TIERS and provider.get("free_only"):
         candidates = [m for m in candidates if m["free"]]
     if requested in ("route:strong", "route:coding"):
@@ -202,9 +200,7 @@ def eligible_models(catalog, provider, body):
         candidates = [
             m
             for m in candidates
-            if m["tools"]
-            and (m.get("context_length") or 0) >= size
-            and not WEAK_VARIANT.search(m["id"])
+            if m["tools"] and (m.get("context_length") or 0) >= size
         ]
     if body.get("tools"):
         candidates = [m for m in candidates if m["tools"]]
@@ -817,7 +813,7 @@ class Gateway:
         paid_available = (
             budget is None or self.store.spend_today(self.free_providers) < budget
         )
-        for provider in self.providers:
+        for provider_order, provider in enumerate(self.providers):
             provider_id = provider["id"]
             if (
                 provider_id in disabled
@@ -867,7 +863,8 @@ class Gateway:
                         if bound is None or bound > max_cost:
                             ceiling_blocked = True
                             continue
-                rank = model_rank(model)
+                price, input_price, model_id = model_rank(model)
+                rank = (price, input_price, provider_order, model_id)
                 if best_rank is None or rank < best_rank:
                     best, best_rank = (provider, model), rank
         return best, paid_block, ceiling_blocked, min(retry_at, default=None)

@@ -1,13 +1,63 @@
 import json
 import os
+import re
 from importlib.resources import files
 
 import httpx
 
-LITELLM_SHA = "698e3153462113ef0b66e3afc916f83e0bd9e66e"
+LITELLM_SHA = "8054a3cd277ab6e1ae2a9ffa8fe4071a19a8ff65"
 PRICE_URL = f"https://raw.githubusercontent.com/BerriAI/litellm/{LITELLM_SHA}/model_prices_and_context_window.json"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/models"
 OLLAMA_URL = "http://127.0.0.1:11434"
+
+
+PARAMETERS_BILLIONS = re.compile(r"(?:^|[-_])(\d+(?:\.\d+)?)b(?:$|[-_:])")
+WEAK_VARIANTS = {
+    "lite",
+    "nano",
+    "micro",
+    "mini",
+    "tiny",
+    "small",
+    "guard",
+    "safeguard",
+    "embedding",
+    "router",
+    "distill",
+}
+FAST_VARIANTS = {"flash", "lightning", "turbo", "fast"}
+CODING_VARIANTS = {"code", "coder", "coding"}
+FLAGSHIP_VARIANTS = {"pro", "ultra", "max", "super"}
+
+
+def capability_tier(model):
+    context = model.get("context_length") or 0
+    if (
+        not model["tools"]
+        or context < 32_768
+        or model["input_price"] is None
+        or model["output_price"] is None
+    ):
+        return None
+    name = model["id"].casefold().rsplit("/", 1)[-1].removesuffix(":free")
+    variants = set(re.findall(r"[a-z]+", name))
+    size = PARAMETERS_BILLIONS.search(name)
+    size = float(size[1]) if size else None
+    if variants & WEAK_VARIANTS or (size is not None and size < 8):
+        return None
+    reasoning = model.get("reasoning")
+    if context >= 196_608 and (
+        variants & CODING_VARIANTS
+        or (reasoning and variants & FLAGSHIP_VARIANTS and not variants & FAST_VARIANTS)
+    ):
+        return "coding"
+    if (variants & FAST_VARIANTS and reasoning) or (
+        size is not None and 8 <= size <= 32
+    ):
+        return "fast"
+    if context >= 65_536 and (reasoning or (size is not None and size >= 70)):
+        return "strong"
+    return None
 
 
 def _all_providers():
@@ -216,6 +266,8 @@ def normalize(provider, row, prices, router):
         "id": model_id,
         "chat": chat,
         "tools": tools,
+        "reasoning": metadata.get("supports_reasoning") is True
+        or "reasoning" in params,
         "json": json_mode,
         "json_schema": json_schema,
         "context_length": context_length,

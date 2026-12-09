@@ -237,13 +237,16 @@ Run `TWT_OBSERVABILITY_CANARY_SOCKET=<socket> python -m pytest -s
 tests/test_live_observability.py` against an isolated gateway.
 
 Use `route:coding`, `route:strong`, or `route:fast` for the corresponding
-curated tier. `route:default` and `default` use the strong tier. TwT ranks
-live eligible models by price within the tier, never across tiers.
-`route:coding` and `route:strong` require tools and sufficient context and
-exclude weak variants. An upstream failure on either alias ends that request;
-the next request reevaluates availability and cooldowns. Google and SambaNova
-models are not currently curated for aliases, but can still be requested by
-exact model ID under the normal account and capability checks.
+curated tier. `route:default` and `default` use the strong tier. After a catalog
+sync, aliases use models with tool support, known prices, and sufficient
+context. The fast tier admits midsize models or reasoning models with
+published speed-oriented names; strong requires reasoning or large published
+parameter counts; coding requires more context and a coding or flagship
+reasoning variant. Lightweight variants are excluded. Each tier admits only
+its curated providers; models outside the rules remain available by exact
+ID. TwT ranks by price only within a tier, with curated provider order
+breaking price ties. An upstream failure on the explicit strong or coding
+alias ends that request; the next request reevaluates cooldowns.
 
 Use the `/v1/models` ID to select an exact provider and model. A leading TwT
 provider name reserves that namespace even when the provider or model is
@@ -257,8 +260,9 @@ Set `TWT_CANARY_SOCKET` to the production gateway's private Unix socket, or
 `TWT_CANARY_PORT` to a separate synced loopback gateway. Verify that the
 gateway session cap is $1 before running. This opt-in check uses one fresh
 session and a $0.01 ceiling per request. It writes a private `receipt.json` for
-each of the four aliases and the exact Nebius, NVIDIA and Google Gemini models.
-The test prints each receipt file's path, not its contents. A failed probe
+each of the four aliases and verifies a structured tool call from a catalog
+model and exactly one upstream dispatch. The test prints each model, trace,
+settled cost, and receipt file path. A failed probe
 fails its test without skipping the other probes; inspect its receipt file for
 billing and upstream failure details.
 
