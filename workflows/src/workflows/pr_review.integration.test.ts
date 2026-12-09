@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
-import { groupChanges } from "./pr_review.js";
+import { groundObservations, groupChanges } from "./pr_review.js";
 
 it("keeps file-level summaries compact in a real Git patch without hiding source edits", () => {
   const cwd = mkdtempSync(join(tmpdir(), "boomtick-review-"));
@@ -53,6 +53,48 @@ it("keeps file-level summaries compact in a real Git patch without hiding source
       ...source.lines.map(({ id, text }) => ({ id, text })),
     ]);
     expect(JSON.stringify(groups)).not.toContain("OMITTED_");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("grounds contiguous source excerpts in a real renamed-file patch without accepting uncited lines", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "boomtick-review-evidence-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  const context = Array.from({ length: 24 }, (_, i) => `# context ${i}`).join("\n");
+  const original = "original file.py";
+  const path = "renamed file.py";
+  try {
+    git("init", "--quiet");
+    writeFileSync(join(cwd, original), `def read():\n    if old():\n        return None\n${context}\n    return old()\n`);
+    git("add", original);
+    git("-c", "user.name=Integration Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "before");
+    git("mv", original, path);
+    writeFileSync(join(cwd, path), `def read():\n    if invalid():\n        return "unavailable"\n${context}\n    return current()\n`);
+    git("add", path);
+    const groups = groupChanges(git("diff", "--cached", "--no-ext-diff", "HEAD"), [path]);
+    const first = groups[0].lines.find(({ text }) => text.includes("if invalid()"))!;
+    const last = groups[0].lines.find(({ text }) => text.includes("return current()"))!;
+    const observed = (excerpt: string, changeId = first.id, file = path) => ({
+      path: file, changeId, excerpt, assessment: "Check handling of invalid input.", severity: "warning" as const,
+    });
+    const evidence = groundObservations(groups, [
+      observed('if invalid():\n        return "unavailable"'),
+      observed('+    if invalid():\n+        return "unavailable"'),
+      observed('if invalid():\n    return current()'),
+      observed("if invalid():", first.id, original),
+      observed('if invalid():\n        return "invented"'),
+      observed("return current()", last.id),
+      { ...observed("missing comment"), severity: "note" },
+    ]);
+    expect(first.hunk).not.toEqual(last.hunk);
+    expect(evidence.droppedFindings).toBe(3);
+    expect(evidence.droppedObservations).toBe(4);
+    expect(evidence.grounded.map(({ changeId, hunk, excerpt }) => ({ changeId, hunk, excerpt }))).toEqual([
+      { changeId: first.id, hunk: first.hunk, excerpt: '+    if invalid():\n+        return "unavailable"' },
+      { changeId: first.id, hunk: first.hunk, excerpt: '+    if invalid():\n+        return "unavailable"' },
+      { changeId: last.id, hunk: last.hunk, excerpt: "+    return current()" },
+    ]);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

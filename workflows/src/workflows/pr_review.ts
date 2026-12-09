@@ -41,6 +41,39 @@ type FileChanges = {
   lines: { id: number; hunk: string | null; text: string }[];
   hunks?: Map<string, { text: string; id?: number }[]>;
 };
+type Observation = z.infer<typeof reviewOutput>["observations"][number];
+
+export function groundObservations(groups: FileChanges[], observations: Observation[]) {
+  const changes = new Map(groups.flatMap((group) => group.lines.map((line) => [line.id, { group, line }] as const)));
+  let droppedObservations = 0;
+  let droppedFindings = 0;
+  const grounded = observations.flatMap(({ path, changeId, excerpt, assessment, severity }) => {
+    const change = changes.get(changeId);
+    const hunk = change?.line.hunk ?? null;
+    let canonical: string | undefined;
+    if (change?.group.path === path) {
+      if (hunk === null) {
+        if (severity === "note" && change.line.text === excerpt) canonical = excerpt;
+      } else {
+        const lines = change.group.hunks!.get(hunk)!;
+        const start = lines.findIndex(({ id }) => id === changeId);
+        const cited = excerpt.split(/\r?\n/);
+        const span = lines.slice(start, start + cited.length).map(({ text }) => text);
+        if (start >= 0 && span.length === cited.length &&
+          [0, 1].some((prefixLength) => span.every((line, i) => line.slice(prefixLength).trim() === cited[i].trim()))) {
+          canonical = span.join("\n");
+        }
+      }
+    }
+    if (canonical === undefined) {
+      droppedObservations++;
+      if (severity !== "note") droppedFindings++;
+      return [];
+    }
+    return [{ path, changeId, hunk, excerpt: canonical, assessment, severity }];
+  });
+  return { grounded, droppedObservations, droppedFindings };
+}
 
 function summaryReason(path: string, headers: string[]): SummaryReason | undefined {
   if (headers.includes("+++ /dev/null") || headers.some((line) => line.startsWith("deleted file mode "))) return "deleted";
@@ -107,7 +140,7 @@ export async function reviewPatch(raw: unknown) {
   const chunks: { payload: ReturnType<typeof twtPayload>; groups: FileChanges[]; quotedCostUsd: number }[] = [];
   async function plan(batch: FileChanges[]): Promise<void> {
     const payload = twtPayload(tool, formatGroups(batch),
-      "Review the complete supplied hunks for concrete regressions. Use exact path, numeric changeId and an exact excerpt copied from that ID (include the leading + or -, omit the [ID]). Explain how the cited change causes the defect, not just a concern. For test assertions, follow execution in the new version (context and + lines), including the last assignment, selection or state transition before the assertion. Do not assume code or test steps outside the supplied hunks. If required context is missing, report a verification note, not a warning or error. File-level entries can only be notes (copy their full text as excerpt). Do not claim tests passed or approve the PR.",
+      "Review the complete supplied hunks for concrete regressions. Use the exact path and numeric changeId of the first changed line in the excerpt. Copy that line or contiguous lines in the same hunk, including diff prefixes but omitting [ID] labels. Explain how the cited change causes the defect, not just a concern. For test assertions, follow execution in the new version (context and + lines), including the last assignment, selection or state transition before the assertion. Do not assume code or test steps outside the supplied hunks. If required context is missing, report a verification note, not a warning or error. File-level entries can only be notes (copy their full text as excerpt). Do not claim tests passed or approve the PR.",
       { maxTokens: 4096, reasoningEffort: "none" });
     const quotedCostUsd = await client.quote(payload);
     if (quotedCostUsd !== null) {
@@ -151,7 +184,10 @@ export async function reviewPatch(raw: unknown) {
   for (const [index, chunk] of chunks.entries()) {
     try {
       const call = await client.complete(chunk.payload, chunk.quotedCostUsd);
-      const receipt = { ...call.receipt, quotedCostUsd: chunk.quotedCostUsd, files: chunk.groups.map(({ path }) => path) };
+      const receipt = {
+        ...call.receipt, quotedCostUsd: chunk.quotedCostUsd, files: chunk.groups.map(({ path }) => path),
+        droppedObservations: 0, droppedFindings: 0,
+      };
       receipts.push(receipt);
       let observations;
       try {
@@ -159,19 +195,20 @@ export async function reviewPatch(raw: unknown) {
       } catch {
         throw new Error(`TwT review failed output validation (trace ${receipt.traceId}).`);
       }
-      const changes = new Map(chunk.groups.flatMap(({ path, lines }) =>
-        lines.map(({ id, text, hunk }) => [id, { path, excerpt: text, hunk }] as const)));
-      grounded.push(...observations.map(({ path, changeId, excerpt, assessment, severity }) => {
-        const change = changes.get(changeId);
-        if (!change || change.path !== path || change.excerpt !== excerpt) {
-          throw new Error(`TwT review supplied unverified patch evidence (trace ${receipt.traceId}).`);
-        }
-        return { ...change, changeId, assessment, severity: change.hunk === null ? "note" : severity };
-      }));
+      const evidence = groundObservations(chunk.groups, observations);
+      receipt.droppedObservations = evidence.droppedObservations;
+      receipt.droppedFindings = evidence.droppedFindings;
+      grounded.push(...evidence.grounded);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`TwT review chunk ${index + 1}/${chunks.length} failed: ${message} Completed receipts: ${JSON.stringify(receipts)}`);
     }
+  }
+
+  const droppedObservations = receipts.reduce((sum, receipt) => sum + receipt.droppedObservations, 0);
+  const droppedFindings = receipts.reduce((sum, receipt) => sum + receipt.droppedFindings, 0);
+  if (!grounded.length && droppedFindings) {
+    throw new Error(`TwT review claimed ${droppedFindings} finding(s) but no patch evidence could be verified. Completed receipts: ${JSON.stringify(receipts)}`);
   }
 
   return {
@@ -184,6 +221,8 @@ export async function reviewPatch(raw: unknown) {
     modelUsed: true,
     quotedTotalUsd,
     summarizedFiles,
+    droppedObservations,
+    droppedFindings,
     receipts,
   };
 }
