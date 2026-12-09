@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 from dev_tools.services.browser_cdp import capture_dom_and_visual_snapshot
 
 
-def _base_url(value: str) -> str:
+def validate_base_url(value: str) -> str:
     parsed = urlsplit(value)
     if (
         parsed.scheme not in {"http", "https"}
@@ -26,7 +26,7 @@ def _base_url(value: str) -> str:
     return value.rstrip("/")
 
 
-def _route(value: str) -> str:
+def validate_route(value: str) -> str:
     parsed = urlsplit(value)
     path = unquote(parsed.path)
     if (
@@ -71,8 +71,8 @@ def capture_revision_pair(
     revisions, that routes cover the diff, or that visual intent is correct.
     Final redirect URLs are evidence for review, not proof of revision identity.
     """
-    base_url, head_url = _base_url(base_url), _base_url(head_url)
-    routes = list(dict.fromkeys(_route(route) for route in routes))
+    base_url, head_url = validate_base_url(base_url), validate_base_url(head_url)
+    routes = list(dict.fromkeys(validate_route(route) for route in routes))
     if not routes or not base_ref.strip() or not head_ref.strip():
         raise ValueError(
             "At least one route and two nonempty revision labels are required"

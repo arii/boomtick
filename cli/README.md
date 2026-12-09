@@ -181,3 +181,25 @@ Key subcommand groups:
 | `agent` | Local agent sessions (run, submit-pr, suggest, plans) |
 | `mcp` | MCP server discovery, setup, and host registration |
 | `preflight` | Unified local preflight verification suite |
+
+### Comparing served frontend revisions
+
+Install Python Playwright into the same environment as `td`: run
+`python -m pip install playwright` and `python -m playwright install chromium`.
+
+```sh
+td ux diff --base http://127.0.0.1:4173 --head http://127.0.0.1:4174 \
+  --routes /,/about/ --viewports 1440x900,390x844 --out artifacts/ux-diff --json
+```
+
+Serve both revisions before running the command. Each run writes Markdown and
+JSON reports, individual viewport PNGs, and side-by-side PNGs (base left,
+head right). Capture failures, new horizontal overflow, broken images,
+console/page errors, head-side HTTP errors, and title/H1/robots changes exit nonzero.
+Description, canonical, and JSON-LD changes are reported without automatically
+failing. Intentional title/H1/robots changes still exit nonzero; screenshots
+have no automatic visual verdict. Each side uses a fresh browser context with
+no saved login. Review artifacts for sensitive content before sharing.
+
+Run the real-browser integration tests from the checkout with
+`PYTHONPATH=cli python -m pytest cli/tests/test_ux_diff_integration.py`.
