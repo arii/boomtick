@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { expect, it } from "vitest";
-import { groundObservations, groupChanges } from "./pr_review.js";
+import { expect, it, vi } from "vitest";
+import { groundObservations, groupChanges, reviewPatch } from "./pr_review.js";
 
 it("keeps file-level summaries compact in a real Git patch without hiding source edits", () => {
   const cwd = mkdtempSync(join(tmpdir(), "boomtick-review-"));
@@ -96,6 +98,61 @@ it("grounds contiguous source excerpts in a real renamed-file patch without acce
       { changeId: last.id, hunk: last.hunk, excerpt: "+    return current()" },
     ]);
   } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("returns a non-approving verdict and the paid receipt when every finding fails grounding", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "boomtick-review-receipt-"));
+  const socket = join(cwd, "twt.sock");
+  const traceId = "ee30872b-7308-42c4-a48f-d4867eb24859";
+  const requests: (string | undefined)[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url);
+    req.resume();
+    res.setHeader("content-type", "application/json");
+    switch (req.url) {
+      case "/v1/models":
+        res.end(JSON.stringify({ features: ["request_cost_ceiling", "coding_cost_quote"] }));
+        break;
+      case "/v1/chat/completions/quote":
+        res.end(JSON.stringify({ fits: true, cost_upper_bound_usd: 0.01 }));
+        break;
+      case "/v1/chat/completions":
+        res.setHeader("x-trace-id", traceId);
+        res.setHeader("x-provider-used", "fixture");
+        res.setHeader("x-cost-usd", "0.001");
+        res.end(JSON.stringify({
+          model: "fixture-model",
+          choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+            observations: [{
+              path: "example.ts", changeId: 2, excerpt: "+export const version = 3;",
+              assessment: "The version is out of range.", severity: "error",
+            }],
+          }) } }],
+        }));
+        break;
+      default:
+        res.writeHead(404).end();
+    }
+  });
+  server.listen(socket);
+  try {
+    await once(server, "listening");
+    vi.stubEnv("TWT_UDS", socket);
+    vi.stubEnv("TWT_BASE_URL", "http://localhost/v1");
+    const review = await reviewPatch({
+      diff: "diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n-export const version = 1;\n+export const version = 2;\n",
+      files: ["example.ts"], sessionId: "evidence-rejection", maxCostUsd: 0.05,
+    });
+    expect(requests).toEqual(["/v1/models", "/v1/chat/completions/quote", "/v1/chat/completions"]);
+    expect(review).toMatchObject({
+      recommendation: "Review Required", findings: [], observations: [], droppedFindings: 1,
+      receipts: [{ traceId, quotedCostUsd: 0.01, costUsd: 0.001, droppedFindings: 1 }],
+    });
+  } finally {
+    vi.unstubAllEnvs();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     rmSync(cwd, { recursive: true, force: true });
   }
 });

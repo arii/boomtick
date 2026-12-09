@@ -217,9 +217,6 @@ export async function reviewPatch(raw: unknown) {
 
   const droppedObservations = receipts.reduce((sum, receipt) => sum + receipt.droppedObservations, 0);
   const droppedFindings = receipts.reduce((sum, receipt) => sum + receipt.droppedFindings, 0);
-  if (!grounded.length && droppedFindings) {
-    throw new Error(`TwT review claimed ${droppedFindings} finding(s) but no patch evidence could be verified. Completed receipts: ${JSON.stringify(receipts)}`);
-  }
 
   return {
     recommendation: grounded.some(({ severity }) => severity === "error") ? "Not Approved" : "Review Required",

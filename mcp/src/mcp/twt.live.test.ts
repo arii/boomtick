@@ -140,26 +140,16 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("uses JSON Schema for one live unca
     quotedCostUsd: z.number().min(0).max(Math.min(0.05, Number(reviewCeiling))),
     droppedFindings: z.number().int().nonnegative(),
   })]);
-  let classification: string;
-  let receipt: z.infer<typeof receiptsSchema>[0];
-  if (output.status === 0) {
-    const review = z.object({
-      recommendation: z.enum(["Review Required", "Not Approved"]),
-      receipts: receiptsSchema,
-      quotedTotalUsd: z.number().min(0).max(Number(reviewCeiling)),
-    }).parse(result);
-    [receipt] = review.receipts;
-    expect(receipt.quotedCostUsd).toBeCloseTo(review.quotedTotalUsd, 9);
-    classification = "schema-valid";
-  } else {
-    expect(output.status).toBe(1);
-    const { message } = z.object({ status: z.literal("error"), message: z.string() }).parse(result);
-    const guard = /^TwT review claimed ([1-9]\d*) finding\(s\) but no patch evidence could be verified\. Completed receipts: (\[.*\])$/.exec(message);
-    expect(guard, message).not.toBeNull();
-    [receipt] = receiptsSchema.parse(JSON.parse(guard![2]));
-    expect(receipt.droppedFindings).toBe(Number(guard![1]));
-    classification = "evidence-rejected";
-  }
+  expect(output.status, output.stdout).toBe(0);
+  const review = z.object({
+    recommendation: z.enum(["Review Required", "Not Approved"]),
+    receipts: receiptsSchema,
+    droppedFindings: z.number().int().nonnegative(),
+    quotedTotalUsd: z.number().min(0).max(Number(reviewCeiling)),
+  }).parse(result);
+  const [receipt] = review.receipts;
+  expect(receipt.quotedCostUsd).toBeCloseTo(review.quotedTotalUsd, 9);
+  expect(receipt.droppedFindings).toBe(review.droppedFindings);
   const base = (process.env.TWT_BASE_URL ?? "http://127.0.0.1:8000/v1").replace(/\/+$/, "");
   const socket = process.env.TWT_UDS;
   const curl = ["--fail", "--silent", "--show-error", "--max-time", "5", ...(socket ? ["--unix-socket", socket] : [])];
@@ -174,5 +164,5 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("uses JSON Schema for one live unca
     trace_id: receipt.traceId, provider: receipt.provider, model: receipt.model, http_status: 200, upstream_attempts: 1,
   }]);
   expect(receipt.costUsd).toBeLessThanOrEqual(receipt.quotedCostUsd);
-  console.info("Live uncached PR review", { classification, receipt });
+  console.info("Live uncached PR review", { recommendation: review.recommendation, receipt });
 }, 1_830_000);
