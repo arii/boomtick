@@ -343,6 +343,7 @@ describe("BoomtickMCPServer", () => {
         "td_audit_worktree",
         "td_init",
         "td_rag",
+        "td_ux_diff",
         "td_validate_issue",
         "td_verify_scope",
       ]);

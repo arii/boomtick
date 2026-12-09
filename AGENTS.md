@@ -14,7 +14,7 @@ Agent tooling in this repository is structured into three tiers:
 
 ### Tool Mapping Table
 
-The MCP surface is 11 consolidated tools (schema consolidation 15 → 9/11, feat/mcp-tool-consolidation-15-to-9) plus the `run_workflow` gateway (12 registered): `repo_context`, `repo_test`, `github_issue`, `github_create_issue`, `github_pr`, `agent_submit_pr`, `td_init`, `td_rag`, `td_validate_issue`, `td_verify_scope`, `td_audit_worktree`, `run_workflow`. The retired names (`boomtick_health`, `repo_read_agent_context`, `repo_run_tests`, `github_get_pr`, `github_issue_view`, `github_issue_update`, `github_issue_comment`, `repo_read_ci_logs`, plus the pre-existing dead `github.get_pr_diff`, `github.search_open_prs`, `github.get_merge_conflict_files`) return a "Tool not found" error.
+The MCP surface is 12 tools plus the `run_workflow` gateway (13 registered): `repo_context`, `repo_test`, `github_issue`, `github_create_issue`, `github_pr`, `agent_submit_pr`, `td_init`, `td_rag`, `td_validate_issue`, `td_verify_scope`, `td_audit_worktree`, `td_ux_diff`, `run_workflow`. The retired names (`boomtick_health`, `repo_read_agent_context`, `repo_run_tests`, `github_get_pr`, `github_issue_view`, `github_issue_update`, `github_issue_comment`, `repo_read_ci_logs`, plus the pre-existing dead `github.get_pr_diff`, `github.search_open_prs`, `github.get_merge_conflict_files`) return a "Tool not found" error.
 
 | Task | Tier 1 (MCP) | Tier 2 (`td` CLI) | Tier 3 (Shell) |
 | :--- | :--- | :--- | :--- |
@@ -26,6 +26,7 @@ The MCP surface is 11 consolidated tools (schema consolidation 15 → 9/11, feat
 | Fetch CI Logs / Workflow Runs | `github_pr` (`include: ["ciLogs"]` / `["workflowRuns"]`) | `td repo ci-logs <PR>` | `gh run view --log` |
 | Resolve / Check Conflicts | `github_pr` (`include: ["conflicts"]`) | `td gh resolve` / `td gh merge-conflicts` | `git merge` |
 | Run UX / DOM Audits | N/A (Vitest suite) | `td ux audit` | `pnpm exec vitest` |
+| Compare served revisions before opening a frontend PR | `td_ux_diff` (`base`, `head`, `routes`; optional `viewports`, `outputDir`) | `td ux diff` | N/A |
 | Dispatch Local Session | N/A (local worktree sessions) | `td agent run` | N/A |
 | Run Test Suites | `repo_test` | `td test` | Run focused functional integration tests for the affected behavior; do not require a full unit suite. |
 | Multi-Repo Context & Status | `repo_context` (`scope: "all"`) | `td multi-repo status` / `td multi-repo context-warm` | N/A |
