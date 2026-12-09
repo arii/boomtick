@@ -208,6 +208,17 @@ Session cap, request ceiling and provider eligibility rejections have an
 `session_id`, `http_status` and the number of dispatched `upstream_attempts`;
 zero-dispatch rejections include their `error_type` and `reason`.
 
+`GET /v1/observability?since=<timestamp>&until=<timestamp>&limit=20`
+reads the same ledger without dispatching requests. Send timezone-aware ISO
+timestamps; the window includes `since` and excludes `until`. The response
+has newest-first `receipts` and `rejections` lists (up to `limit` each),
+window-wide `spend_by_provider` (settled attempt costs and separate unsettled
+attempt counts), and `routes` with the latest recorded status, model, trace,
+and timestamp for each curated alias, independent of the window. A route
+without traffic is `null`; this is recorded history, not an active probe.
+Run `TWT_OBSERVABILITY_CANARY_SOCKET=<socket> python -m pytest -s
+tests/test_live_observability.py` against an isolated gateway.
+
 Use `route:coding`, `route:strong`, or `route:fast` for the corresponding
 curated tier. `route:default` and `default` use the strong tier. TwT ranks
 live eligible models by price within the tier, never across tiers.

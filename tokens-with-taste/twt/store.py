@@ -42,6 +42,9 @@ class Store:
                 consecutive INTEGER NOT NULL, PRIMARY KEY(provider, model));
             CREATE TABLE IF NOT EXISTS traces (
                 id TEXT PRIMARY KEY, timestamp TEXT NOT NULL, data TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS traces_timestamp ON traces(timestamp);
+            CREATE INDEX IF NOT EXISTS traces_route_timestamp
+                ON traces(json_extract(data, '$.route'), timestamp DESC);
             CREATE TABLE IF NOT EXISTS trace_reservations (id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS openai_reservations (
                 day TEXT NOT NULL, trace_id TEXT NOT NULL, cost REAL NOT NULL,
@@ -428,6 +431,24 @@ class Store:
             (since or "",),
         )
         return [json.loads(r[0]) for r in rows]
+
+    def window_traces(self, since, until):
+        rows = self.db.execute(
+            "SELECT data FROM traces WHERE timestamp >= ? AND timestamp < ?"
+            " ORDER BY timestamp DESC, id DESC",
+            (since, until),
+        )
+        return (json.loads(row[0]) for row in rows)
+
+    def latest_route_trace(self, route):
+        routes = (route, "default") if route == "route:default" else (route,)
+        params = ", ".join("?" for _ in routes)
+        row = self.db.execute(
+            f"SELECT data FROM traces WHERE json_extract(data, '$.route') IN ({params})"
+            " ORDER BY timestamp DESC, id DESC LIMIT 1",
+            routes,
+        ).fetchone()
+        return json.loads(row[0]) if row else None
 
     def trace(self, trace_id):
         row = self.db.execute(

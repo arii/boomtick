@@ -12,7 +12,7 @@ from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 
 from .audit import flags_for, usage
@@ -27,6 +27,7 @@ from .catalog import (
     require_local_ollama,
 )
 from .costs import cost_upper_bound, openai_usage_cost
+from .observability import receipt_for_trace, window_report
 from .store import Store, now
 
 
@@ -1798,47 +1799,29 @@ def create_app(store=None, client=None, configuration=None):
                 if body.get("cancel") is True:
                     gateway.cancelled.add(trace_id)
                 continue
-            receipt = {
-                key: trace.get(key)
-                for key in (
-                    "trace_id",
-                    "session_id",
-                    "provider",
-                    "model",
-                    "cost_usd",
-                    "cost_complete",
-                    "prompt_tokens",
-                    "completion_tokens",
-                    "http_status",
-                    "cost_upper_bound_usd",
-                    "cost_basis",
-                    "billing_status",
-                    "overloaded_attempts",
-                )
-            }
-            # Receipt tokens cover every dispatched attempt, not just the
-            # successful reply. Keep response-level trace usage unchanged for
-            # response quality flags, but reconcile receipts with the report.
-            attempts = [a for a in trace["attempts"] if a["called"]]
-            receipt["upstream_attempts"] = len(attempts)
-            if not attempts and trace["http_status"] in {402, 503}:
-                error = trace["response"]["error"]
-                receipt["error_type"] = error["type"]
-                receipt["reason"] = error["message"]
-            receipt["usage_complete"] = bool(attempts) and all(
-                a.get(field) is not None
-                for a in attempts
-                for field in ("prompt_tokens", "completion_tokens")
-            )
-            for field in ("prompt_tokens", "completion_tokens"):
-                known = sum(a.get(field) or 0 for a in attempts)
-                receipt["known_" + field] = known
-                receipt[field] = (
-                    known
-                    if attempts and all(a.get(field) is not None for a in attempts)
-                    else None
-                )
-            result.append(receipt)
+            result.append(receipt_for_trace(trace))
         return {"receipts": result}
+
+    @app.get("/v1/observability")
+    async def observability(
+        request: Request,
+        since: datetime,
+        until: datetime,
+        limit: int = Query(20, ge=1, le=100),
+    ):
+        origin = request.headers.get("origin")
+        if origin is not None and not loopback_origin(origin):
+            return error_response("Only loopback origins are allowed", 403)
+        if since.utcoffset() is None or until.utcoffset() is None or since >= until:
+            return error_response(
+                "Expected timezone-aware timestamps with since before until", 400
+            )
+        result = window_report(
+            storage,
+            since.astimezone(UTC).isoformat(),
+            until.astimezone(UTC).isoformat(),
+            limit,
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return app
