@@ -34,12 +34,16 @@ To review a real GitHub PR without posting or approving it:
 td ai review 123 --repo owner/repo --session-id "review-$(uuidgen)" --max-cost-usd 0.01
 ```
 
-The CLI passes the full GitHub patch to a TwT gateway advertising
-`coding_cost_quote`. The planner quotes against a $0.05 per-request ceiling
+The CLI fetches the full GitHub patch. Before quoting with a TwT gateway advertising
+`coding_cost_quote`, the planner represents deleted files, common lockfiles,
+snapshots, and known generated paths with one file-level entry each. It quotes against a $0.05 per-request ceiling
 and splits oversized requests by file or by changed lines within a file.
 It checks the sum of all chunk quotes against `--max-cost-usd` before dispatch,
 then caps each request at its own quote. All chunks share a session.
-Every observation must cite a changed line from its own chunk. A successful
+Use `--quote-only` to run the same budget check and report planned chunks
+without dispatching any completion. Every observation must cite a changed line
+or file-level entry from its own chunk; file-level entries are verification notes,
+not line-level findings. A successful
 review includes combined observations, `quotedTotalUsd`, and each chunk's files,
 trace, provider, model, quote and settled cost. A failed chunk fails the review
 and reports receipts collected before the failure. `--no-cache` bypasses

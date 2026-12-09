@@ -102,6 +102,7 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with f
       recommendation: z.enum(["Review Required", "Not Approved"]),
       reviewComment: z.string(),
       observations: z.array(z.object({ path: z.string(), excerpt: z.string(), assessment: z.string() })).min(1),
+      summarizedFiles: z.array(z.object({ path: z.string(), reason: z.string() })),
       receipts: z.array(receiptSchema.shape.result.shape.receipt.extend({
         costUsd: z.number().min(0).max(0.05),
         quotedCostUsd: z.number().min(0).max(0.05),
@@ -110,9 +111,15 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with f
       quotedTotalUsd: z.number().min(0).max(Number(reviewCeiling)),
     }).parse(JSON.parse(output.stdout));
     expect(review.receipts.reduce((sum, receipt) => sum + receipt.quotedCostUsd, 0)).toBeCloseTo(review.quotedTotalUsd, 9);
-    expect(new Set(review.receipts.flatMap(({ files }) => files))).toEqual(new Set(expectedFiles));
+    expect(new Set(review.receipts.flatMap(({ files }) => files)))
+      .toEqual(new Set([...expectedFiles, ...review.summarizedFiles.map(({ path }) => path)]));
     for (const { path, excerpt } of review.observations) {
       expect(review.reviewComment).toContain(path);
+      const summary = review.summarizedFiles.find((file) => file.path === path);
+      if (summary) {
+        expect(excerpt).toBe(`File-level change: ${summary.reason}; line diff omitted.`);
+        continue;
+      }
       expect(gitHubDiff.split(/^diff --git /m).slice(1).some((patch) =>
         patch.split("\n").some((line) => line === "--- a/" + path || line === "+++ b/" + path) &&
         patch.split("\n").some((line) => /^[+-]/.test(line) && line.slice(1).trim() === excerpt)

@@ -55,6 +55,7 @@ def _run_twt(ctx, operation, payload):
 @click.option(
     "--no-cache", is_flag=True, help="Fetch the PR patch without GitHub caching."
 )
+@click.option("--quote-only", is_flag=True, help="Plan and quote without dispatch.")
 @click.option("--session-id", required=True, help="Caller-supplied TwT session ID.")
 @click.option(
     "--max-cost-usd",
@@ -63,7 +64,7 @@ def _run_twt(ctx, operation, payload):
     help="Total quoted budget for all review chunks.",
 )
 @click.pass_context
-def review(ctx, pr_number, repo, no_cache, session_id, max_cost_usd):
+def review(ctx, pr_number, repo, no_cache, quote_only, session_id, max_cost_usd):
     """Review the full PR patch through capped TwT without posting to GitHub."""
     orch = ctx.obj["ORCHESTRATOR"]
     if no_cache:
@@ -83,6 +84,7 @@ def review(ctx, pr_number, repo, no_cache, session_id, max_cost_usd):
             "files": [file["filename"] for file in files],
             "sessionId": session_id,
             "maxCostUsd": max_cost_usd,
+            "quoteOnly": quote_only,
         },
     )
     result = {"prNumber": pr_number, **response["result"]}

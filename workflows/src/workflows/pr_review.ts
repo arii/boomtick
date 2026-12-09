@@ -9,6 +9,7 @@ const reviewInput = z.object({
   files: z.array(z.string().min(1)).min(1),
   sessionId: twtSessionIdSchema,
   maxCostUsd: twtCostCeilingSchema,
+  quoteOnly: z.boolean().default(false),
 });
 
 const reviewOutput = z.object({
@@ -26,18 +27,45 @@ const tool = {
   parameters: z.toJSONSchema(reviewOutput, { target: "draft-7" }),
 };
 
-type FileChanges = { path: string; lines: { id: number; hunk: string; text: string }[] };
+const LOCKFILES = new Set([
+  "bun.lock", "bun.lockb", "Cargo.lock", "composer.lock", "Gemfile.lock",
+  "go.sum", "npm-shrinkwrap.json", "package-lock.json", "Pipfile.lock",
+  "pnpm-lock.yaml", "poetry.lock", "uv.lock", "yarn.lock",
+]);
 
-function groupChanges(diff: string, files: string[]): FileChanges[] {
+type SummaryReason = "deleted" | "lockfile" | "generated" | "snapshot";
+type FileChanges = {
+  path: string;
+  summary?: SummaryReason;
+  lines: { id: number; hunk: string | null; text: string }[];
+};
+
+function summaryReason(path: string, headers: string[]): SummaryReason | undefined {
+  if (headers.includes("+++ /dev/null") || headers.some((line) => line.startsWith("deleted file mode "))) return "deleted";
+  const parts = path.split("/");
+  const name = parts.pop() ?? "";
+  if (LOCKFILES.has(name)) return "lockfile";
+  if (name.endsWith(".snap") || parts.includes("__snapshots__")) return "snapshot";
+  if (parts.some((part) => ["generated", "__generated__", "dist"].includes(part)) || /\.generated\.[^.]+$/.test(name)) return "generated";
+}
+
+export function groupChanges(diff: string, files: string[]): FileChanges[] {
   let id = 0;
   return diff.split(/^diff --git /m).slice(1).flatMap((patch) => {
     const lines = patch.split("\n");
     const start = lines.findIndex((line) => line.startsWith("@@ "));
-    if (start < 0) return [];
-    const headers = lines.slice(0, start).map((line) => line.trimEnd());
-    const path = files.find((file) => headers.includes(`+++ b/${file}`))
-      ?? files.find((file) => headers.includes(`--- a/${file}`));
+    const headers = (start < 0 ? lines : lines.slice(0, start)).map((line) => line.trimEnd());
+    const path = files.find((file) => headers.includes(`+++ b/${file}`) || headers.includes(`rename to ${file}`))
+      ?? files.find((file) => headers.includes(`--- a/${file}`))
+      ?? files.find((file) => headers[0] === `a/${file} b/${file}`);
     if (!path) return [];
+    const summary = summaryReason(path, headers);
+    if (summary) return [{
+      path,
+      summary,
+      lines: [{ id: ++id, hunk: null, text: `File-level change: ${summary}; line diff omitted.` }],
+    }];
+    if (start < 0) return [];
     const group: FileChanges = { path, lines: [] };
     let hunk = lines[start];
     for (const line of lines.slice(start + 1)) {
@@ -55,7 +83,7 @@ function formatGroups(groups: FileChanges[]) {
     let hunk;
     const text = [`File: ${path}`];
     for (const line of lines) {
-      if (line.hunk !== hunk) text.push(hunk = line.hunk);
+      if (line.hunk !== null && line.hunk !== hunk) text.push(hunk = line.hunk);
       text.push(`[${line.id}] ${line.text}`);
     }
     return text;
@@ -63,7 +91,7 @@ function formatGroups(groups: FileChanges[]) {
 }
 
 export async function reviewPatch(raw: unknown) {
-  const { diff, files, sessionId, maxCostUsd } = reviewInput.parse(raw);
+  const { diff, files, sessionId, maxCostUsd, quoteOnly } = reviewInput.parse(raw);
   const groups = groupChanges(diff, files);
   if (!groups.length) {
     throw new Error("PR has no reviewable text changes.");
@@ -72,7 +100,7 @@ export async function reviewPatch(raw: unknown) {
   const chunks: { payload: ReturnType<typeof twtPayload>; groups: FileChanges[]; quotedCostUsd: number }[] = [];
   async function plan(batch: FileChanges[]): Promise<void> {
     const payload = twtPayload(tool, formatGroups(batch),
-      "Review these changed lines for concrete regressions. Unchanged context is omitted. Do not infer missing code, claim tests passed, or approve the PR. For each observation use the file path and numeric changeId in brackets. If no actionable problem is evident, note a specific change and what would need verification.",
+      "Review changed lines for concrete regressions. File-level entries omit line contents; cite them only for verification notes, not inferred defects. Do not infer missing code, claim tests passed, or approve the PR. For each observation use the file path and numeric changeId in brackets. If no actionable problem is evident, note a specific change and what would need verification.",
       { maxTokens: 4096, reasoningEffort: "none" });
     const quotedCostUsd = await client.quote(payload);
     if (quotedCostUsd !== null) {
@@ -99,6 +127,16 @@ export async function reviewPatch(raw: unknown) {
   if (quotedTotalUsd > maxCostUsd) {
     throw new Error(`TwT review quoted $${quotedTotalUsd} across ${chunks.length} chunks, exceeding the $${maxCostUsd} session budget; no chunks sent.`);
   }
+  const summarizedFiles = groups.flatMap(({ path, summary }) => summary ? [{ path, reason: summary }] : []);
+  if (quoteOnly) {
+    return {
+      quotedTotalUsd,
+      summarizedFiles,
+      chunks: chunks.map(({ groups, quotedCostUsd }) => ({ files: groups.map(({ path }) => path), quotedCostUsd })),
+      receipts: [],
+      modelUsed: false,
+    };
+  }
 
   const receipts = [];
   const grounded = [];
@@ -114,13 +152,14 @@ export async function reviewPatch(raw: unknown) {
         throw new Error(`TwT review failed output validation (trace ${receipt.traceId}).`);
       }
       const changes = new Map(chunk.groups.flatMap(({ path, lines }) =>
-        lines.map(({ id, text }) => [id, { path, excerpt: text.slice(1).trim() }] as const)));
+        lines.map(({ id, text, hunk }) => [id, { path, excerpt: hunk === null ? text : text.slice(1).trim(), fileLevel: hunk === null }] as const)));
       grounded.push(...observations.map(({ path, changeId, assessment, severity }) => {
         const change = changes.get(changeId);
         if (!change || change.path !== path) {
           throw new Error(`TwT review supplied unverified patch evidence (trace ${receipt.traceId}).`);
         }
-        return { ...change, assessment, severity };
+        const { fileLevel, ...evidence } = change;
+        return { ...evidence, assessment, severity: fileLevel ? "note" : severity };
       }));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -136,6 +175,7 @@ export async function reviewPatch(raw: unknown) {
     reviewMode: "twt",
     modelUsed: true,
     quotedTotalUsd,
+    summarizedFiles,
     receipts,
   };
 }
