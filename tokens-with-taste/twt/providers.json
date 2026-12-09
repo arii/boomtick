@@ -77,7 +77,7 @@
         }
       },
       "unverified": "Authenticated account availability, quota and billing: needs API key",
-      "routing": {}
+      "routing": []
     },
     {
       "id": "groq",
@@ -116,10 +116,7 @@
         }
       },
       "unverified": "Authenticated account availability, quota and billing: needs API key",
-      "routing": {
-        "openai/gpt-oss-120b": "strong",
-        "openai/gpt-oss-20b": "fast"
-      }
+      "routing": ["strong", "fast"]
     },
     {
       "id": "nvidia",
@@ -147,7 +144,7 @@
       "unverified": "Authenticated account availability, quota and billing: needs API key",
       "public_models": true,
       "free_prototyping": true,
-      "routing": {}
+      "routing": []
     },
     {
       "id": "openrouter",
@@ -175,9 +172,7 @@
       "unverified": "Authenticated account availability, quota and billing: needs API key",
       "rpm": 20,
       "public_models": true,
-      "routing": {
-        "nvidia/nemotron-3.5-lightning:free": "fast"
-      }
+      "routing": ["fast"]
     },
     {
       "id": "sambanova",
@@ -230,7 +225,7 @@
       },
       "unverified": "Authenticated account availability, quota and billing: needs API key",
       "public_models": true,
-      "routing": {}
+      "routing": []
     },
     {
       "id": "cloudflare",
@@ -295,7 +290,7 @@
       ],
       "discovery_blocked": "Cloudflare model listing path and response schema not verified",
       "rpm": 300,
-      "routing": {}
+      "routing": []
     },
     {
       "id": "nebius",
@@ -316,10 +311,7 @@
         }
       },
       "unverified": "Authenticated account availability, quota and billing: needs API key",
-      "routing": {
-        "deepseek-ai/DeepSeek-V4-Pro-0813": "coding",
-        "MiniMaxAI/MiniMax-M3": "strong"
-      }
+      "routing": ["coding", "strong"]
     },
     {
       "id": "amd-tokenlab",
@@ -341,7 +333,7 @@
           "source": "https://developer.amd.com/ai-developer-program/"
         }
       },
-      "routing": {}
+      "routing": []
     },
     {
       "id": "openai",
@@ -361,7 +353,7 @@
           "source": "https://developers.openai.com/api/docs/pricing"
         }
       },
-      "routing": {}
+      "routing": []
     },
     {
       "id": "runware",
@@ -394,11 +386,7 @@
       },
       "unverified": "Per-model prices, output limits, tool support and data retention; authenticated account and billing: needs API key",
       "discovery_blocked": "Runware model listing path and response schema not verified",
-      "routing": {
-        "moonshotai:kimi@k3": "coding",
-        "deepseek:v4@flash": "fast",
-        "zai:glm@5.3-flash": "fast"
-      }
+      "routing": ["coding", "fast"]
     }
   ]
 }

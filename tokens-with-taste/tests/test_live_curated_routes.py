@@ -5,16 +5,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-DEEPSEEK_CODING = "deepseek-ai/DeepSeek-V4-Pro-0813"
-MODELS = (
-    "route:coding",
-    "route:strong",
-    "route:fast",
-    "route:default",
-    "nebius/zai-org/GLM-5.3-Flash",
-    "nvidia/z-ai/glm-5.3-flash",
-    "google/models/gemini-3.1-flash-lite",
-)
+ROUTES = ("route:coding", "route:strong", "route:fast", "route:default")
 
 
 @pytest.fixture(scope="module")
@@ -39,7 +30,7 @@ def gateway():
 
 def test_live_output_exhaustion_does_not_cool_coding_model(gateway):
     if os.environ.get("TWT_TEST_OUTPUT_EXHAUSTION") != "1":
-        pytest.skip("requires an isolated DeepSeek coding canary")
+        pytest.skip("requires an isolated coding canary")
     body = {
         "model": "route:coding",
         "messages": [
@@ -70,13 +61,12 @@ def test_live_output_exhaustion_does_not_cool_coding_model(gateway):
     )
     assert exhausted.status_code == 502
     (attempt,) = exhausted.json()["error"]["attempts"]
-    assert attempt["model"] == DEEPSEEK_CODING
     assert "finish_reason length" in attempt["reason"]
     recovered = gateway.post(
         "/chat/completions", json={**body, "max_tokens": 4096}, headers=headers
     )
     assert recovered.status_code == 200
-    assert recovered.json()["model"] == DEEPSEEK_CODING
+    assert recovered.json()["model"] == attempt["model"]
     (call,) = recovered.json()["choices"][0]["message"]["tool_calls"]
     assert call["function"]["name"] == "record_canary"
     assert json.loads(call["function"]["arguments"]) == {"marker": "twt-ok"}
@@ -92,19 +82,17 @@ def test_live_output_exhaustion_does_not_cool_coding_model(gateway):
         )
 
 
-@pytest.mark.parametrize("route", MODELS)
+@pytest.mark.parametrize("route", ROUTES)
 def test_live_curated_routes(gateway, route, tmp_path):
+    listing = gateway.get("/models")
+    listing.raise_for_status()
+    tool_models = {row["id"] for row in listing.json()["data"] if row["tools"]}
     body = {
         "model": route,
-        "messages": [{"role": "user", "content": "Reply with exactly OK."}],
-        "max_tokens": 256,
-        "temperature": 0,
-    }
-    if route == "route:coding":
-        body["messages"][0]["content"] = (
-            "Call record_canary with marker twt-ok. Do not answer in plain text."
-        )
-        body["tools"] = [
+        "messages": [
+            {"role": "user", "content": "Call record_canary with marker twt-ok."}
+        ],
+        "tools": [
             {
                 "type": "function",
                 "function": {
@@ -118,11 +106,11 @@ def test_live_curated_routes(gateway, route, tmp_path):
                     },
                 },
             }
-        ]
-        body["tool_choice"] = {
-            "type": "function",
-            "function": {"name": "record_canary"},
-        }
+        ],
+        "tool_choice": {"type": "function", "function": {"name": "record_canary"}},
+        "max_tokens": 2048,
+        "temperature": 0,
+    }
     response = gateway.post("/chat/completions", json=body)
     payload = response.json()
     trace = response.headers.get("X-Trace-Id")
@@ -156,16 +144,13 @@ def test_live_curated_routes(gateway, route, tmp_path):
     assert response.status_code == 200
     assert provider and receipt["model"] and payload.get("model")
     assert response.headers["X-Provider-Used"] == provider
-    if "/" in route:
-        assert f"{provider}/{receipt['model']}" == route
+    model = f"{provider}/{receipt['model']}"
+    assert model in tool_models
+    assert receipt["upstream_attempts"] == 1
     assert receipt["cost_complete"] and cost is not None and 0 <= cost <= 0.01
     assert float(response.headers["X-Cost-Usd"]) == cost
     message = payload["choices"][0]["message"]
-    if route == "route:coding":
-        (call,) = message["tool_calls"]
-        assert call["function"]["name"] == "record_canary"
-        assert json.loads(call["function"]["arguments"]) == {"marker": "twt-ok"}
-    elif "/" in route:
-        assert message["content"].strip() in {"OK", "OK."}
-    else:
-        assert message["content"].strip() == "OK"
+    (call,) = message["tool_calls"]
+    assert call["function"]["name"] == "record_canary"
+    assert json.loads(call["function"]["arguments"]) == {"marker": "twt-ok"}
+    print(f"{route}: {model}, trace {trace}, USD {cost:.8f}, one upstream dispatch")

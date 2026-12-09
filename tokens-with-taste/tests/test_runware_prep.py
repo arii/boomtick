@@ -99,6 +99,8 @@ def test_unpriced_runware_is_never_dispatched_under_a_cost_ceiling(store, monkey
         lambda r: public_catalogs(r) or httpx.Response(200, json={"data": []}),
     )
 
+    model = store.models()[0]["id"]
+
     def forbidden(request):
         pytest.fail(f"unexpected upstream call to {request.url.host}")
 
@@ -107,7 +109,8 @@ def test_unpriced_runware_is_never_dispatched_under_a_cost_ceiling(store, monkey
             transport=httpx.MockTransport(forbidden)
         ) as client:
             return await Gateway(store, client, [runware()]).complete(
-                {**REQUEST, "model": "route:fast", "max_tokens": 100}, max_cost=1.0
+                {**REQUEST, "model": f"runware/{model}", "max_tokens": 100},
+                max_cost=1.0,
             )
 
     _, status, headers = asyncio.run(scenario())
