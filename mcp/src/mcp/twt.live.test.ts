@@ -67,15 +67,35 @@ const reviewPr = process.env.BOOMTICK_LIVE_REVIEW_PR;
 const reviewRepo = process.env.BOOMTICK_LIVE_REVIEW_REPO;
 const reviewCeiling = process.env.BOOMTICK_LIVE_REVIEW_CEILING ?? "0.01";
 const requireChunks = process.env.BOOMTICK_LIVE_REVIEW_CHUNKS === "1";
+const minPatchChars = Number(process.env.BOOMTICK_LIVE_REVIEW_MIN_PATCH_CHARS ?? "0");
 
 it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with fresh TwT receipts including --no-cache", () => {
   if (!reviewPr || !reviewRepo) throw new Error("Set the live review PR and repository.");
   const gitHubDiff = execFileSync("gh", ["pr", "diff", reviewPr, "--repo", reviewRepo], { encoding: "utf8" });
-  const sessionId = "twt-review-live-" + randomUUID();
+  expect(gitHubDiff.length).toBeGreaterThanOrEqual(minPatchChars);
+  const expectedFiles = gitHubDiff.split(/^diff --git /m).slice(1).flatMap((patch) => {
+    const lines = patch.split("\n");
+    const start = lines.findIndex((line) => line.startsWith("@@ "));
+    if (start < 0 || !lines.slice(start + 1).some((line) => /^[+-]\s*\S/.test(line))) return [];
+    const headers = lines.slice(0, start);
+    const path = headers.find((line) => line.startsWith("+++ b/"))
+      ?? headers.find((line) => line.startsWith("--- a/"));
+    return path ? [path.slice(6).trimEnd()] : [];
+  });
+  const rejected = spawnSync("td", [
+    "ai", "review", reviewPr, "--repo", reviewRepo, "--no-cache",
+    "--session-id", "twt-review-budget-" + randomUUID(), "--max-cost-usd", "0",
+  ], { encoding: "utf8", timeout: 605_000 });
+  expect(rejected.status, rejected.stdout || rejected.stderr).toBe(1);
+  expect(JSON.parse(rejected.stdout)).toMatchObject({
+    status: "error",
+    message: expect.stringMatching(/exceeding the \$0 session budget; no chunks sent/),
+  });
   const traces = new Set<string>();
   for (const flags of [[], ["--no-cache"]]) {
     const output = spawnSync("td", [
-      "ai", "review", reviewPr, "--repo", reviewRepo, "--session-id", sessionId, "--max-cost-usd", reviewCeiling, ...flags,
+      "ai", "review", reviewPr, "--repo", reviewRepo, "--session-id", "twt-review-live-" + randomUUID(),
+      "--max-cost-usd", reviewCeiling, ...flags,
     ], { encoding: "utf8", timeout: 605_000 });
     expect(output.status, output.stdout || output.stderr || output.error?.message).toBe(0);
     const review = z.object({
@@ -83,10 +103,14 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with f
       reviewComment: z.string(),
       observations: z.array(z.object({ path: z.string(), excerpt: z.string(), assessment: z.string() })).min(1),
       receipts: z.array(receiptSchema.shape.result.shape.receipt.extend({
-        costUsd: z.number().min(0).max(Number(reviewCeiling)),
+        costUsd: z.number().min(0).max(0.05),
+        quotedCostUsd: z.number().min(0).max(0.05),
         files: z.array(z.string().min(1)).min(1),
       })).min(requireChunks ? 2 : 1),
+      quotedTotalUsd: z.number().min(0).max(Number(reviewCeiling)),
     }).parse(JSON.parse(output.stdout));
+    expect(review.receipts.reduce((sum, receipt) => sum + receipt.quotedCostUsd, 0)).toBeCloseTo(review.quotedTotalUsd, 9);
+    expect(new Set(review.receipts.flatMap(({ files }) => files))).toEqual(new Set(expectedFiles));
     for (const { path, excerpt } of review.observations) {
       expect(review.reviewComment).toContain(path);
       expect(gitHubDiff.split(/^diff --git /m).slice(1).some((patch) =>
@@ -95,9 +119,10 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with f
       )).toBe(true);
     }
     for (const receipt of review.receipts) {
+      expect(receipt.costUsd).toBeLessThanOrEqual(receipt.quotedCostUsd);
       expect(traces.has(receipt.traceId)).toBe(false);
       traces.add(receipt.traceId);
     }
     console.info("Live PR review", { flags, receipts: review.receipts, review: review.reviewComment });
   }
-}, 1_220_000);
+}, 1_830_000);

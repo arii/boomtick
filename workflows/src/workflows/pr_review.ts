@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { connectTwt, twtCostCeilingSchema, twtPayload, twtSessionIdSchema } from "../providers/twt.js";
 
+const REQUEST_COST_CEILING_USD = 0.05;
+const NANO_USD_PER_USD = 1_000_000_000;
+
 const reviewInput = z.object({
   diff: z.string().min(1),
   files: z.array(z.string().min(1)).min(1),
@@ -65,14 +68,15 @@ export async function reviewPatch(raw: unknown) {
   if (!groups.length) {
     throw new Error("PR has no reviewable text changes.");
   }
-  const client = await connectTwt({ sessionId, maxCostUsd }, "coding_cost_quote");
-  const chunks: { payload: ReturnType<typeof twtPayload>; groups: FileChanges[] }[] = [];
+  const client = await connectTwt({ sessionId, maxCostUsd: REQUEST_COST_CEILING_USD }, "coding_cost_quote");
+  const chunks: { payload: ReturnType<typeof twtPayload>; groups: FileChanges[]; quotedCostUsd: number }[] = [];
   async function plan(batch: FileChanges[]): Promise<void> {
     const payload = twtPayload(tool, formatGroups(batch),
       "Review these changed lines for concrete regressions. Unchanged context is omitted. Do not infer missing code, claim tests passed, or approve the PR. For each observation use the file path and numeric changeId in brackets. If no actionable problem is evident, note a specific change and what would need verification.",
       { maxTokens: 4096, reasoningEffort: "none" });
-    if (await client.quote(payload)) {
-      chunks.push({ payload, groups: batch });
+    const quotedCostUsd = await client.quote(payload);
+    if (quotedCostUsd !== null) {
+      chunks.push({ payload, groups: batch, quotedCostUsd });
       return;
     }
     if (batch.length > 1) {
@@ -90,13 +94,18 @@ export async function reviewPatch(raw: unknown) {
     await plan([{ path, lines: lines.slice(middle) }]);
   }
   await plan(groups);
+  const quotedTotalUsd = chunks.reduce((sum, chunk) =>
+    sum + Math.round(chunk.quotedCostUsd * NANO_USD_PER_USD), 0) / NANO_USD_PER_USD;
+  if (quotedTotalUsd > maxCostUsd) {
+    throw new Error(`TwT review quoted $${quotedTotalUsd} across ${chunks.length} chunks, exceeding the $${maxCostUsd} session budget; no chunks sent.`);
+  }
 
   const receipts = [];
   const grounded = [];
   for (const [index, chunk] of chunks.entries()) {
     try {
-      const call = await client.complete(chunk.payload);
-      const receipt = { ...call.receipt, files: chunk.groups.map(({ path }) => path) };
+      const call = await client.complete(chunk.payload, chunk.quotedCostUsd);
+      const receipt = { ...call.receipt, quotedCostUsd: chunk.quotedCostUsd, files: chunk.groups.map(({ path }) => path) };
       receipts.push(receipt);
       let observations;
       try {
@@ -126,6 +135,7 @@ export async function reviewPatch(raw: unknown) {
     observations: grounded,
     reviewMode: "twt",
     modelUsed: true,
+    quotedTotalUsd,
     receipts,
   };
 }

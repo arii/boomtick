@@ -16,9 +16,19 @@ class PullsMixin(GitHubCoreMixin):
         """Fetches the list of files changed in a PR."""
         target_repo = repo or self.repo
         # PR files usually don't change once a commit is pushed, but we'll use a shorter TTL
-        return self._request(
-            "GET", f"/repos/{target_repo}/pulls/{number}/files", ttl=600
-        )
+        files = []
+        page = 1
+        while True:
+            batch = self._request(
+                "GET",
+                f"/repos/{target_repo}/pulls/{number}/files",
+                params={"page": page, "per_page": 100},
+                ttl=600,
+            )
+            files.extend(batch)
+            if len(batch) < 100:
+                return files
+            page += 1
 
     def fetch_pr_details(
         self, number: int, repo: Optional[str] = None
