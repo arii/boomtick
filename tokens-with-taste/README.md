@@ -103,13 +103,29 @@ and traces identify candidates excluded by these constraints and why.
 Some providers are off by default (`default_disabled` in `providers.json`) and
 are invisible to sync, routing and model listings until named in
 `TWT_ENABLED_PROVIDERS` (comma-separated; unknown IDs fail closed). Runware is
-the only one (spec only, not yet live): its OpenAI-compatible endpoint
+spec only, not yet live: its OpenAI-compatible endpoint
 `https://api.runware.ai/v1` and three documented AIR model IDs are recorded
 from [Runware's compatibility docs](https://runware.ai/docs/platform/openai).
 Its model listing is not verified, so sync uses that static list without
 contacting Runware. No Runware prices are recorded, so its models are paid with
 unknown prices: a cost ceiling or daily budget skips them. Prices, output
 limits, tool support and data retention need verification before enabling.
+
+Enable `openai,amd-tokenlab` with `OPENAI_API_KEY` and `AMD_API_KEY`, then sync.
+OpenAI uses the live account catalog and pinned token prices, and remains paid
+and subject to the request ceiling and daily tripwire described below. AMD
+Token Lab uses `https://api.tokenlab.amd.com/v1`. Only the verified,
+tool-capable `Gemma-4-31B-IT` can enter its catalog, and only if present in
+the live listing. It is eligible for ordinary and fast routing, not strict
+privacy or the coding/strong aliases.
+[AMD's developer program](https://developer.amd.com/ai-developer-program/)
+offers Token Lab API access as a free benefit. Its
+[developer community write-up](https://devcommunity.amd.com/t/1385) documents
+the separate points budget: the model has zero cash cost, but
+consumes a finite provider-enforced points allocation. TwT USD receipts do
+not measure those points. Account access and credit expiry are managed in the
+[Token Lab dashboard](https://notebooks.amd.com/tokenlab); leave the provider
+disabled without active credits. No paid AMD models are eligible.
 
 For accounts without access to a provider, set `TWT_DISABLED_PROVIDERS` to a
 comma-separated list of provider IDs, for example `TWT_DISABLED_PROVIDERS=mistral`.

@@ -221,7 +221,12 @@ def normalize(provider, row, prices, router):
         "tpm": known.get("tpm"),
         "synced_source": provider.get("models_url") or base_url(provider) + "/models",
         "metadata_source": OPENROUTER_URL if reference else PRICE_URL,
-        "price_source": OPENROUTER_URL if provider["id"] == "openrouter" else PRICE_URL,
+        "price_source": (
+            provider.get("verified", {}).get("pricing", {}).get("source")
+            if known.get("free")
+            else None
+        )
+        or (OPENROUTER_URL if provider["id"] == "openrouter" else PRICE_URL),
     }
 
 
@@ -385,7 +390,12 @@ async def sync(store, client=None, configuration=None):
             models = [
                 normalize(provider, row, prices, router)
                 for row in rows
-                if row["id"] not in retired and not row["id"].endswith(":batch")
+                if row["id"] not in retired
+                and not row["id"].endswith(":batch")
+                and (
+                    not provider.get("verified_models_only")
+                    or row["id"] in provider["models"]
+                )
             ]
             store.replace_models(provider["id"], models)
             messages.append(f"{provider['id']}: synced {len(models)} models")
