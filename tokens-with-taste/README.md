@@ -112,16 +112,17 @@ unknown prices: a cost ceiling or daily budget skips them. Prices, output
 limits, tool support and data retention need verification before enabling.
 
 Enable `openai,amd-tokenlab` with `OPENAI_API_KEY` and `AMD_API_KEY`, then sync.
-OpenAI uses the live account catalog and pinned token prices, and remains paid
-and subject to the request ceiling and daily tripwire described below. AMD
-Token Lab uses `https://api.tokenlab.amd.com/v1`. Only the verified,
-tool-capable `Gemma-4-31B-IT` can enter its catalog, and only if present in
-the live listing. It is eligible for ordinary and fast routing, not strict
-privacy or the coding/strong aliases.
+Both providers discover models from their live account listings. OpenAI models
+without positive input and output prices in the pinned LiteLLM price source
+are excluded from routing. Priced models remain subject to the request ceiling
+and daily cap below. AMD Token Lab supplies its own model capabilities from
+`https://api.tokenlab.amd.com/v1/models` and is not eligible for strict privacy.
+Select models from either provider by their published `/v1/models` IDs;
+discovering a model does not add it to a curated route.
 [AMD's developer program](https://developer.amd.com/ai-developer-program/)
 offers Token Lab API access as a free benefit. Its
 [developer community write-up](https://devcommunity.amd.com/t/1385) documents
-the separate points budget: the model has zero cash cost, but
+the separate points budget: API calls have zero cash cost, but
 consumes a finite provider-enforced points allocation. TwT USD receipts do
 not measure those points. Account access and credit expiry are managed in the
 [Token Lab dashboard](https://notebooks.amd.com/tokenlab); leave the provider
@@ -248,7 +249,7 @@ Use the `/v1/models` ID to select an exact provider and model. A leading TwT
 provider name reserves that namespace even when the provider or model is
 unavailable; TwT never falls back to another provider for that ID. If an
 upstream model ID itself starts with a TwT provider name, include its actual
-provider prefix (for example, `openrouter/openai/gpt-5.4-mini` for OpenRouter).
+provider prefix (for example, `openrouter/<upstream-model-id>` for OpenRouter).
 
 To verify hosted routing and provider health, run
 `python -m pytest -s tests/test_live_curated_routes.py` from this directory.

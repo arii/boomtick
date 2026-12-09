@@ -18,13 +18,13 @@ TOOL = {
 
 
 @pytest.mark.parametrize(
-    ("provider", "model", "limit", "ceiling"),
+    ("provider", "limit", "ceiling"),
     [
-        ("amd-tokenlab", "Gemma-4-31B-IT", "max_tokens", "0"),
-        ("openai", "gpt-5.4-mini", "max_completion_tokens", "0.01"),
+        ("amd-tokenlab", "max_tokens", "0"),
+        ("openai", "max_completion_tokens", "0.01"),
     ],
 )
-def test_live_provider_tool_call(provider, model, limit, ceiling):
+def test_live_provider_tool_call(provider, limit, ceiling):
     port = os.environ.get("TWT_PROVIDER_CANARY_PORT")
     if not port:
         pytest.skip("set TWT_PROVIDER_CANARY_PORT to an isolated synced gateway")
@@ -35,18 +35,27 @@ def test_live_provider_tool_call(provider, model, limit, ceiling):
         timeout=150,
         trust_env=False,
     ) as gateway:
+        listing = gateway.get("/models")
+        listing.raise_for_status()
+        models = {row["id"]: row for row in listing.json()["data"] if row["tools"]}
+        candidates = [row for row in models.values() if row["provider"] == provider]
         if provider == "openai":
-            listing = gateway.get("/models")
-            listing.raise_for_status()
-            ids = {row["id"] for row in listing.json()["data"] if row["tools"]}
-            assert "openai/gpt-5.4-mini" in ids
-            assert "openrouter/openai/gpt-5.4-mini" in ids, (
-                "sync OpenRouter too: the canary must exercise the real ID collision"
-            )
+            candidates = [
+                row for row in candidates if f"openrouter/{row['id']}" in models
+            ]
+        assert candidates, f"no eligible live tool model for {provider}"
+        model = min(
+            candidates,
+            key=lambda row: (
+                row["input_price"] + row["output_price"],
+                -(row["context_length"] or 0),
+                row["id"],
+            ),
+        )
         response = gateway.post(
             "/chat/completions",
             json={
-                "model": f"{provider}/{model}",
+                "model": model["id"],
                 "messages": [
                     {
                         "role": "user",
@@ -66,13 +75,13 @@ def test_live_provider_tool_call(provider, model, limit, ceiling):
         result.raise_for_status()
         (receipt,) = result.json()["receipts"]
     print(
-        f"{provider}: HTTP {response.status_code}, trace {trace}, USD {receipt['cost_usd']}, "
+        f"{model['id']}: HTTP {response.status_code}, trace {trace}, USD {receipt['cost_usd']}, "
         f"upstream attempts {receipt['upstream_attempts']}"
     )
     assert receipt["trace_id"] == trace
     assert receipt["session_id"] == session
     assert receipt["http_status"] == response.status_code == 200
-    assert receipt["provider"] == provider and receipt["model"] == model
+    assert receipt["provider"] == provider and receipt["model"] == model["model_id"]
     assert receipt["upstream_attempts"] == 1 and receipt["cost_complete"]
     assert 0 <= receipt["cost_usd"] <= float(ceiling)
     if provider == "openai":
