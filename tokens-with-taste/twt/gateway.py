@@ -24,7 +24,9 @@ from .catalog import (
     headers,
     missing,
     ollama_running_context,
+    provider_names,
     require_local_ollama,
+    resolve_model,
 )
 from .costs import cost_upper_bound, openai_usage_cost
 from .observability import receipt_for_trace, window_report
@@ -203,12 +205,6 @@ def eligible_models(catalog, provider, body):
             if m["tools"]
             and (m.get("context_length") or 0) >= size
             and not WEAK_VARIANT.search(m["id"])
-        ]
-    elif requested not in ROUTE_TIERS:
-        candidates = [
-            m
-            for m in candidates
-            if requested in (m["id"], f"{provider['id']}/{m['id']}")
         ]
     if body.get("tools"):
         candidates = [m for m in candidates if m["tools"]]
@@ -686,6 +682,7 @@ class Gateway:
         self.providers = (
             configuration if configuration is not None else configured_providers()
         )
+        self.provider_names = provider_names() | {p["id"] for p in self.providers}
         self.free_providers = {
             provider["id"]
             for provider in self.providers
@@ -1011,6 +1008,9 @@ class Gateway:
             trace["http_status"] = 402
             return self.finish_trace(trace, self.session_cap_error(), started, None)
         catalog = catalog_models(self.store, self.providers)
+        requested = trace["route"]
+        if requested not in ROUTE_TIERS:
+            catalog = resolve_model(catalog, requested, self.provider_names)
         absent = set()
         response_payload = None
         context = None

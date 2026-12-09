@@ -35,6 +35,14 @@ def test_live_provider_tool_call(provider, model, limit, ceiling):
         timeout=150,
         trust_env=False,
     ) as gateway:
+        if provider == "openai":
+            listing = gateway.get("/models")
+            listing.raise_for_status()
+            ids = {row["id"] for row in listing.json()["data"] if row["tools"]}
+            assert "openai/gpt-5.4-mini" in ids
+            assert "openrouter/openai/gpt-5.4-mini" in ids, (
+                "sync OpenRouter too: the canary must exercise the real ID collision"
+            )
         response = gateway.post(
             "/chat/completions",
             json={
@@ -58,7 +66,8 @@ def test_live_provider_tool_call(provider, model, limit, ceiling):
         result.raise_for_status()
         (receipt,) = result.json()["receipts"]
     print(
-        f"{provider}: HTTP {response.status_code}, trace {trace}, USD {receipt['cost_usd']}"
+        f"{provider}: HTTP {response.status_code}, trace {trace}, USD {receipt['cost_usd']}, "
+        f"upstream attempts {receipt['upstream_attempts']}"
     )
     assert receipt["trace_id"] == trace
     assert receipt["session_id"] == session

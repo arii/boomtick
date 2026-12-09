@@ -244,6 +244,12 @@ the next request reevaluates availability and cooldowns. Google and SambaNova
 models are not currently curated for aliases, but can still be requested by
 exact model ID under the normal account and capability checks.
 
+Use the `/v1/models` ID to select an exact provider and model. A leading TwT
+provider name reserves that namespace even when the provider or model is
+unavailable; TwT never falls back to another provider for that ID. If an
+upstream model ID itself starts with a TwT provider name, include its actual
+provider prefix (for example, `openrouter/openai/gpt-5.4-mini` for OpenRouter).
+
 To verify hosted routing and provider health, run
 `python -m pytest -s tests/test_live_curated_routes.py` from this directory.
 Set `TWT_CANARY_SOCKET` to the production gateway's private Unix socket, or

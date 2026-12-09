@@ -14,13 +14,24 @@ def _all_providers():
     return json.loads(files("twt").joinpath("providers.json").read_text())["providers"]
 
 
+def provider_names():
+    return {p["id"] for p in _all_providers()}
+
+
+def resolve_model(catalog, requested, provider_names):
+    provider, separator, model_id = requested.partition("/")
+    if separator and provider in provider_names:
+        return [m for m in catalog if m["provider"] == provider and m["id"] == model_id]
+    return [m for m in catalog if m["id"] == requested]
+
+
 def _provider_ids(name):
     ids = {
         item.strip().lower()
         for item in os.environ.get(name, "").split(",")
         if item.strip()
     }
-    unknown = ids - {p["id"] for p in _all_providers()}
+    unknown = ids - provider_names()
     if unknown:
         raise ValueError(f"Unknown {name}: " + ", ".join(sorted(unknown)))
     return ids
