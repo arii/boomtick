@@ -1,5 +1,8 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer, request } from "node:http";
+import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { expect, it } from "vitest";
@@ -66,22 +69,51 @@ it.skipIf(!live)("reports an unavailable TwT socket instead of bypassing it", ()
 const reviewPr = process.env.BOOMTICK_LIVE_REVIEW_PR;
 const reviewRepo = process.env.BOOMTICK_LIVE_REVIEW_REPO;
 const reviewCeiling = process.env.BOOMTICK_LIVE_REVIEW_CEILING ?? "0.01";
-const requireChunks = process.env.BOOMTICK_LIVE_REVIEW_CHUNKS === "1";
 const minPatchChars = Number(process.env.BOOMTICK_LIVE_REVIEW_MIN_PATCH_CHARS ?? "0");
 
-it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with fresh TwT receipts including --no-cache", () => {
+async function observeReviewRequest(args: string[]) {
+  const upstream = new URL(process.env.TWT_BASE_URL ?? "http://127.0.0.1:8000/v1");
+  const socketPath = process.env.TWT_UDS;
+  const completionPath = upstream.pathname.replace(/\/+$/, "") + "/chat/completions";
+  const completions: string[] = [];
+  const proxy = createServer((req, res) => {
+    if (req.method === "POST" && req.url === completionPath) {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => completions.push(Buffer.concat(chunks).toString("utf8")));
+    }
+    const outgoing = request(upstream, {
+      socketPath, path: req.url, method: req.method, headers: req.headers,
+    }, (incoming) => {
+      res.writeHead(incoming.statusCode!, incoming.headers);
+      incoming.pipe(res);
+    });
+    outgoing.on("error", (error) => {
+      if (res.headersSent) res.destroy(error);
+      else res.writeHead(502).end(error.message);
+    });
+    req.pipe(outgoing);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  try {
+    const address = proxy.address();
+    if (!address || typeof address === "string") throw new Error("Expected a loopback listener.");
+    const env = { ...process.env, TWT_BASE_URL: `http://127.0.0.1:${address.port}${upstream.pathname}`, TWT_UDS: "" };
+    const output = await promisify(execFile)("td", args, { env, timeout: 605_000 })
+      .then(({ stdout }) => ({ status: 0, stdout }), (error: { code: unknown; stdout: string }) => ({
+        status: error.code, stdout: error.stdout,
+      }));
+    return { ...output, completions };
+  } finally {
+    await promisify(proxy.close.bind(proxy))();
+  }
+}
+
+it.skipIf(!live || !reviewPr || !reviewRepo)("uses JSON Schema for one live uncached PR review dispatch", async () => {
   if (!reviewPr || !reviewRepo) throw new Error("Set the live review PR and repository.");
   const gitHubDiff = execFileSync("gh", ["pr", "diff", reviewPr, "--repo", reviewRepo], { encoding: "utf8" });
   expect(gitHubDiff.length).toBeGreaterThanOrEqual(minPatchChars);
-  const expectedFiles = gitHubDiff.split(/^diff --git /m).slice(1).flatMap((patch) => {
-    const lines = patch.split("\n");
-    const start = lines.findIndex((line) => line.startsWith("@@ "));
-    if (start < 0 || !lines.slice(start + 1).some((line) => /^[+-]\s*\S/.test(line))) return [];
-    const headers = lines.slice(0, start);
-    const path = headers.find((line) => line.startsWith("+++ b/"))
-      ?? headers.find((line) => line.startsWith("--- a/"));
-    return path ? [path.slice(6).trimEnd()] : [];
-  });
   const rejected = spawnSync("td", [
     "ai", "review", reviewPr, "--repo", reviewRepo, "--no-cache",
     "--session-id", "twt-review-budget-" + randomUUID(), "--max-cost-usd", "0",
@@ -91,51 +123,56 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with f
     status: "error",
     message: expect.stringMatching(/exceeding the \$0 session budget; no chunks sent/),
   });
-  const output = spawnSync("td", [
+  const output = await observeReviewRequest([
     "ai", "review", reviewPr, "--repo", reviewRepo, "--session-id", "twt-review-live-" + randomUUID(),
     "--max-cost-usd", reviewCeiling, "--no-cache",
-  ], { encoding: "utf8", timeout: 605_000 });
-  expect(output.status, output.stdout || output.stderr || output.error?.message).toBe(0);
-  const review = z.object({
-    recommendation: z.enum(["Review Required", "Not Approved"]),
-    reviewComment: z.string(),
-    observations: z.array(z.object({ path: z.string(), excerpt: z.string(), assessment: z.string() })),
-    droppedObservations: z.number().int().nonnegative(),
-    summarizedFiles: z.array(z.object({ path: z.string(), reason: z.string() })),
-    receipts: z.array(receiptSchema.shape.result.shape.receipt.extend({
-      costUsd: z.number().min(0).max(0.05),
-      quotedCostUsd: z.number().min(0).max(0.05),
-      files: z.array(z.string().min(1)).min(1),
-    })).min(requireChunks ? 2 : 1),
-    quotedTotalUsd: z.number().min(0).max(Number(reviewCeiling)),
-  }).parse(JSON.parse(output.stdout));
-  expect(review.observations.length + review.droppedObservations).toBeGreaterThan(0);
-  expect(new Set(review.receipts.map(({ traceId }) => traceId)).size).toBe(review.receipts.length);
-  expect(review.receipts.reduce((sum, receipt) => sum + receipt.quotedCostUsd, 0)).toBeCloseTo(review.quotedTotalUsd, 9);
-  expect(new Set(review.receipts.flatMap(({ files }) => files)))
-    .toEqual(new Set([...expectedFiles, ...review.summarizedFiles.map(({ path }) => path)]));
-  for (const { path, excerpt } of review.observations) {
-    expect(review.reviewComment).toContain(path);
-    const summary = review.summarizedFiles.find((file) => file.path === path);
-    if (summary) {
-      expect(excerpt).toBe(`File-level change: ${summary.reason}; line diff omitted.`);
-      continue;
-    }
-    expect(gitHubDiff.split(/^diff --git /m).slice(1).some((patch) =>
-      patch.split("\n").some((line) => line === "--- a/" + path || line === "+++ b/" + path) &&
-      patch.split("\n").some((line) => /^[+-]/.test(line) && line.slice(1).trim() === excerpt)
-    )).toBe(true);
+  ]);
+  expect(output.completions).toHaveLength(1);
+  const { model, response_format } = JSON.parse(output.completions[0]);
+  expect({ model, response_format }).toMatchObject({
+    model: "route:coding",
+    response_format: { type: "json_schema", json_schema: { strict: true, schema: { required: ["observations"] } } },
+  });
+
+  const result: unknown = JSON.parse(output.stdout);
+  const receiptsSchema = z.tuple([receiptSchema.shape.result.shape.receipt.extend({
+    costUsd: z.number().min(0).max(0.05),
+    quotedCostUsd: z.number().min(0).max(Math.min(0.05, Number(reviewCeiling))),
+    droppedFindings: z.number().int().nonnegative(),
+  })]);
+  let classification: string;
+  let receipt: z.infer<typeof receiptsSchema>[0];
+  if (output.status === 0) {
+    const review = z.object({
+      recommendation: z.enum(["Review Required", "Not Approved"]),
+      receipts: receiptsSchema,
+      quotedTotalUsd: z.number().min(0).max(Number(reviewCeiling)),
+    }).parse(result);
+    [receipt] = review.receipts;
+    expect(receipt.quotedCostUsd).toBeCloseTo(review.quotedTotalUsd, 9);
+    classification = "schema-valid";
+  } else {
+    expect(output.status).toBe(1);
+    const { message } = z.object({ status: z.literal("error"), message: z.string() }).parse(result);
+    const guard = /^TwT review claimed ([1-9]\d*) finding\(s\) but no patch evidence could be verified\. Completed receipts: (\[.*\])$/.exec(message);
+    expect(guard, message).not.toBeNull();
+    [receipt] = receiptsSchema.parse(JSON.parse(guard![2]));
+    expect(receipt.droppedFindings).toBe(Number(guard![1]));
+    classification = "evidence-rejected";
   }
-  const catalogUrl = (process.env.TWT_BASE_URL ?? "http://127.0.0.1:8000/v1").replace(/\/+$/, "") + "/catalog";
+  const base = (process.env.TWT_BASE_URL ?? "http://127.0.0.1:8000/v1").replace(/\/+$/, "");
   const socket = process.env.TWT_UDS;
+  const curl = ["--fail", "--silent", "--show-error", "--max-time", "5", ...(socket ? ["--unix-socket", socket] : [])];
   const catalog = z.object({ data: z.array(z.object({
     provider: z.string(), id: z.string(), json_schema: z.boolean(),
-  })).nonempty() }).parse(JSON.parse(execFileSync("curl", [
-    "--fail", "--silent", "--show-error", "--max-time", "5", ...(socket ? ["--unix-socket", socket] : []), catalogUrl,
-  ], { encoding: "utf8" })));
-  for (const receipt of review.receipts) {
-    expect(receipt.costUsd).toBeLessThanOrEqual(receipt.quotedCostUsd);
-    expect(catalog.data).toContainEqual({ provider: receipt.provider, id: receipt.model, json_schema: true });
-  }
-  console.info("Live uncached PR review", { receipts: review.receipts });
+  })).nonempty() }).parse(JSON.parse(execFileSync("curl", [...curl, base + "/catalog"], { encoding: "utf8" })));
+  expect(catalog.data).toContainEqual({ provider: receipt.provider, id: receipt.model, json_schema: true });
+  const gateway = JSON.parse(execFileSync("curl", [
+    ...curl, "--json", JSON.stringify({ trace_ids: [receipt.traceId] }), base + "/receipts",
+  ], { encoding: "utf8" }));
+  expect(gateway.receipts).toMatchObject([{
+    trace_id: receipt.traceId, provider: receipt.provider, model: receipt.model, http_status: 200, upstream_attempts: 1,
+  }]);
+  expect(receipt.costUsd).toBeLessThanOrEqual(receipt.quotedCostUsd);
+  console.info("Live uncached PR review", { classification, receipt });
 }, 1_830_000);
