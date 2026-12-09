@@ -5105,6 +5105,96 @@ export const TdRagResponseJsonSchema = {
   "type": "object"
 } as const;
 
+export const TdUxDiffInputSchema = z.object({ "base": z.string().min(1).describe("Already-served base revision URL."), "head": z.string().min(1).describe("Already-served head revision URL."), "routes": z.string().min(1).describe("Comma-separated root-relative routes."), "viewports": z.string().min(1).describe("Comma-separated WIDTHxHEIGHT viewports. Omit for the CLI defaults.").optional(), "outputDir": z.string().min(1).describe("Artifact directory on the MCP host. Omit for the CLI default.").optional() }).strict();
+
+export type TdUxDiffInput = z.infer<typeof TdUxDiffInputSchema>;
+
+export const TdUxDiffInputJsonSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "base": {
+      "description": "Already-served base revision URL.",
+      "minLength": 1,
+      "title": "Base",
+      "type": "string"
+    },
+    "head": {
+      "description": "Already-served head revision URL.",
+      "minLength": 1,
+      "title": "Head",
+      "type": "string"
+    },
+    "routes": {
+      "description": "Comma-separated root-relative routes.",
+      "minLength": 1,
+      "title": "Routes",
+      "type": "string"
+    },
+    "viewports": {
+      "minLength": 1,
+      "type": "string",
+      "description": "Comma-separated WIDTHxHEIGHT viewports. Omit for the CLI defaults."
+    },
+    "outputDir": {
+      "minLength": 1,
+      "type": "string",
+      "description": "Artifact directory on the MCP host. Omit for the CLI default."
+    }
+  },
+  "required": [
+    "base",
+    "head",
+    "routes"
+  ],
+  "title": "TdUxDiffInput",
+  "type": "object"
+} as const;
+
+export const TdUxDiffResponseSchema = z.object({ "status": z.enum(["success","error"]), "exitCode": z.number().int(), "jsonPath": z.string(), "markdownPath": z.string(), "screenshotPaths": z.array(z.string()) });
+
+export type TdUxDiffResponse = z.infer<typeof TdUxDiffResponseSchema>;
+
+export const TdUxDiffResponseJsonSchema = {
+  "properties": {
+    "status": {
+      "enum": [
+        "success",
+        "error"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "exitCode": {
+      "title": "Exitcode",
+      "type": "integer"
+    },
+    "jsonPath": {
+      "title": "Jsonpath",
+      "type": "string"
+    },
+    "markdownPath": {
+      "title": "Markdownpath",
+      "type": "string"
+    },
+    "screenshotPaths": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Screenshotpaths",
+      "type": "array"
+    }
+  },
+  "required": [
+    "status",
+    "exitCode",
+    "jsonPath",
+    "markdownPath",
+    "screenshotPaths"
+  ],
+  "title": "TdUxDiffResponse",
+  "type": "object"
+} as const;
+
 export const TdValidateIssueInputSchema = z.object({ "file": z.string().describe("Path to the design spec file (or - for stdin)."), "repoRoot": z.string().describe("Repo root for file existence checks.").optional() });
 
 export type TdValidateIssueInput = z.infer<typeof TdValidateIssueInputSchema>;

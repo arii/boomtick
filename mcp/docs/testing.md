@@ -38,7 +38,18 @@ Run the commands below from `mcp/`; the server discovers the repository root fro
 ```bash
 echo '{ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }' | node dist/index.js
 ```
-**Expected Result**: A JSON response containing 12 tools: `repo_context`, `repo_test`, `github_issue`, `github_create_issue`, `github_pr`, `agent_submit_pr`, `td_init`, `td_rag`, `td_validate_issue`, `td_verify_scope`, `td_audit_worktree`, and `run_workflow`. Use `github_pr` with `include: ["diff"]` for PR diffs or `include: ["ciLogs"]` for CI logs.
+**Expected Result**: A JSON response containing 13 tools: `repo_context`, `repo_test`, `github_issue`, `github_create_issue`, `github_pr`, `agent_submit_pr`, `td_init`, `td_rag`, `td_validate_issue`, `td_verify_scope`, `td_audit_worktree`, `td_ux_diff`, and `run_workflow`. Use `github_pr` with `include: ["diff"]` for PR diffs or `include: ["ciLogs"]` for CI logs.
+
+### Browser integration: `td_ux_diff`
+
+Install Python Playwright in the environment that runs `td` and install Chromium with `python -m playwright install chromium`. From the repository root:
+
+```bash
+pnpm --filter @arii/boomtick-workflows build
+BOOMTICK_LIVE_UX_DIFF=1 pnpm --dir mcp exec vitest run --reporter=verbose td_ux_diff
+```
+
+The test lists the flat schema over stdio, invokes the tool on real HTTP fixtures, and verifies a clean result and a nonzero regression result with JSON, Markdown, and PNG artifacts.
 
 ### List Resources
 ```bash

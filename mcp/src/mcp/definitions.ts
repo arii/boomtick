@@ -22,6 +22,8 @@ import {
   TdVerifyScopeResponseJsonSchema,
   TdAuditWorktreeInputJsonSchema,
   TdAuditWorktreeResponseJsonSchema,
+  TdUxDiffInputJsonSchema,
+  TdUxDiffResponseJsonSchema,
   RunWorkflowInputJsonSchema,
   RunWorkflowResponseJsonSchema,
 } from "../tools/contract.js";
@@ -185,7 +187,7 @@ function toolEntry(
   };
 }
 
-// Consolidated surface (15 → 11) plus the run_workflow gateway (12):
+// Twelve tools plus the run_workflow gateway (13):
 // one tool per noun/lifecycle, modes as explicit fields. Receipt-producing
 // operations (agent_submit_pr, td_init, the two td gates) stay separate tools
 // on purpose — merging them buries their deterministic exit nodes. Worktree
@@ -203,5 +205,6 @@ export const MCP_TOOLS: Tool[] = [
   toolEntry("td_validate_issue", "Validate a design spec file deterministically (exit 0 iff valid).", TdValidateIssueInputJsonSchema, TdValidateIssueResponseJsonSchema),
   toolEntry("td_verify_scope", "Gate worktree changes against a spec file (exit 0 iff in scope).", TdVerifyScopeInputJsonSchema, TdVerifyScopeResponseJsonSchema),
   toolEntry("td_audit_worktree", "Audit worktree changes for slop/AST violations with optional blast-radius impact analysis.", TdAuditWorktreeInputJsonSchema, TdAuditWorktreeResponseJsonSchema),
+  toolEntry("td_ux_diff", "Compare served revisions with Playwright screenshots and UX/SEO checks before opening a frontend PR. A regression or capture failure is a tool error with artifact paths.", TdUxDiffInputJsonSchema, TdUxDiffResponseJsonSchema),
   toolEntry("run_workflow", "Run a constrained, fixed-graph workflow from the workflows registry (boomtick://workflows/registry). Pass message and optional repeat for echo, or text, sessionId and maxCostUsd for structured_extract. Structured extraction returns the TwT trace, provider, model and cost.", RunWorkflowInputJsonSchema, RunWorkflowResponseJsonSchema),
 ];

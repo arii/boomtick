@@ -24,6 +24,7 @@ import { tdRagHandler, TdRagInputSchema } from "../tools/td.rag.js";
 import { tdValidateIssueHandler, TdValidateIssueInputSchema } from "../tools/td.validate_issue.js";
 import { tdVerifyScopeHandler, TdVerifyScopeInputSchema } from "../tools/td.verify_scope.js";
 import { tdAuditWorktreeHandler, TdAuditWorktreeInputSchema } from "../tools/td.audit_worktree.js";
+import { tdUxDiffHandler, TdUxDiffInputSchema } from "../tools/td.ux_diff.js";
 import { runWorkflowHandler, describeWorkflowRegistry } from "../tools/run_workflow.js";
 
 
@@ -262,6 +263,10 @@ export class BoomtickMCPServer {
             return createSuccessResult(await tdVerifyScopeHandler(TdVerifyScopeInputSchema.parse(normArgs)));
           case "td_audit_worktree":
             return createSuccessResult(await tdAuditWorktreeHandler(TdAuditWorktreeInputSchema.parse(normArgs)));
+          case "td_ux_diff": {
+            const result = await tdUxDiffHandler(TdUxDiffInputSchema.parse(normArgs));
+            return { ...createSuccessResult(result), isError: result.status === "error" };
+          }
 
           case "run_workflow":
             return createSuccessResult(await runWorkflowHandler(RunWorkflowInputSchema.parse(normArgs)));

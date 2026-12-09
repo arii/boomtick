@@ -280,6 +280,38 @@ class TdAuditWorktreeInput(CamelCaseModel):
     top_k: Optional[int] = Field(None, description="Maximum impacted files to list.")
 
 
+class TdUxDiffInput(CamelCaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base: str = Field(
+        ..., min_length=1, description="Already-served base revision URL."
+    )
+    head: str = Field(
+        ..., min_length=1, description="Already-served head revision URL."
+    )
+    routes: str = Field(
+        ..., min_length=1, description="Comma-separated root-relative routes."
+    )
+    viewports: Optional[str] = Field(
+        None,
+        min_length=1,
+        description="Comma-separated WIDTHxHEIGHT viewports. Omit for the CLI defaults.",
+    )
+    output_dir: Optional[str] = Field(
+        None,
+        min_length=1,
+        description="Artifact directory on the MCP host. Omit for the CLI default.",
+    )
+
+
+class TdUxDiffResponse(CamelCaseModel):
+    status: Literal["success", "error"]
+    exit_code: int
+    json_path: str
+    markdown_path: str
+    screenshot_paths: List[str]
+
+
 class TdInitInput(CamelCaseModel):
     repo_root: Optional[str] = Field(
         None, description="Repo root to initialize (default: git root)."
