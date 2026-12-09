@@ -43,7 +43,10 @@ def _run_twt(ctx, operation, payload):
     try:
         response = json.loads(completed.stdout)
     except ValueError:
-        err(ctx, f"boomtick-mcp returned no receipt; verify it supports --{operation}.")
+        err(
+            ctx,
+            f"boomtick-mcp returned no receipt; rebuild it from the current BoomTick checkout to support --{operation}.",
+        )
     if completed.returncode != 0 or response.get("status") != "success":
         err(ctx, response.get("error") or f"TwT {operation} failed.", data=response)
     return response
@@ -78,13 +81,12 @@ def review(ctx, pr_number, repo, no_cache, quote_only, session_id, max_cost_usd)
 
     response = _run_twt(
         ctx,
-        "review",
+        "quote-review" if quote_only else "review",
         {
             "diff": diff,
             "files": [file["filename"] for file in files],
             "sessionId": session_id,
             "maxCostUsd": max_cost_usd,
-            "quoteOnly": quote_only,
         },
     )
     result = {"prNumber": pr_number, **response["result"]}
