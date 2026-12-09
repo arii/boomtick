@@ -327,20 +327,10 @@
       "key_env": "AMD_API_KEY",
       "map_prefix": "amd-tokenlab",
       "default_disabled": true,
-      "verified_models_only": true,
-      "free_only": true,
+      "free_prototyping": true,
       "strict": false,
       "trains_on_free_tier": null,
       "rpm": 20,
-      "models": {
-        "Gemma-4-31B-IT": {
-          "free": true,
-          "chat": true,
-          "tools": true,
-          "context_length": 262144,
-          "max_output_tokens": 32768
-        }
-      },
       "verified": {
         "endpoint": {
           "checked": "2026-12-09",
@@ -351,9 +341,7 @@
           "source": "https://developer.amd.com/ai-developer-program/"
         }
       },
-      "routing": {
-        "Gemma-4-31B-IT": "fast"
-      }
+      "routing": {}
     },
     {
       "id": "openai",
@@ -363,7 +351,6 @@
       "default_disabled": true,
       "strict": false,
       "trains_on_free_tier": false,
-      "models": {},
       "verified": {
         "endpoint": {
           "checked": "2026-12-09",
@@ -374,11 +361,7 @@
           "source": "https://developers.openai.com/api/docs/pricing"
         }
       },
-      "routing": {
-        "gpt-5.5": "coding",
-        "gpt-5.4": "strong",
-        "gpt-5.4-mini": "fast"
-      }
+      "routing": {}
     },
     {
       "id": "runware",

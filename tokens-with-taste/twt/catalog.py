@@ -14,13 +14,24 @@ def _all_providers():
     return json.loads(files("twt").joinpath("providers.json").read_text())["providers"]
 
 
+def provider_names():
+    return {p["id"] for p in _all_providers()}
+
+
+def resolve_model(catalog, requested, provider_names):
+    provider, separator, model_id = requested.partition("/")
+    if separator and provider in provider_names:
+        return [m for m in catalog if m["provider"] == provider and m["id"] == model_id]
+    return [m for m in catalog if m["id"] == requested]
+
+
 def _provider_ids(name):
     ids = {
         item.strip().lower()
         for item in os.environ.get(name, "").split(",")
         if item.strip()
     }
-    unknown = ids - {p["id"] for p in _all_providers()}
+    unknown = ids - provider_names()
     if unknown:
         raise ValueError(f"Unknown {name}: " + ", ".join(sorted(unknown)))
     return ids
@@ -155,7 +166,8 @@ def normalize(provider, row, prices, router):
         if candidate.get("litellm_provider") == prefix:
             metadata = candidate
     # Cross-reference exact IDs only: suffix matching can attach another model's capabilities.
-    reference = row if provider["id"] == "openrouter" else router.get(lookup_id, {})
+    provider_lists_metadata = provider["id"] in {"openrouter", "amd-tokenlab"}
+    reference = row if provider_lists_metadata else router.get(lookup_id, {})
     params = reference.get("supported_parameters", [])
     mode = metadata.get("mode")
     architecture = reference.get("architecture", {})
@@ -220,10 +232,16 @@ def normalize(provider, row, prices, router):
         "daily": known.get("daily"),
         "tpm": known.get("tpm"),
         "synced_source": provider.get("models_url") or base_url(provider) + "/models",
-        "metadata_source": OPENROUTER_URL if reference else PRICE_URL,
+        "metadata_source": (
+            base_url(provider) + "/models"
+            if provider["id"] == "amd-tokenlab"
+            else OPENROUTER_URL
+            if reference
+            else PRICE_URL
+        ),
         "price_source": (
             provider.get("verified", {}).get("pricing", {}).get("source")
-            if known.get("free")
+            if free
             else None
         )
         or (OPENROUTER_URL if provider["id"] == "openrouter" else PRICE_URL),
@@ -390,12 +408,7 @@ async def sync(store, client=None, configuration=None):
             models = [
                 normalize(provider, row, prices, router)
                 for row in rows
-                if row["id"] not in retired
-                and not row["id"].endswith(":batch")
-                and (
-                    not provider.get("verified_models_only")
-                    or row["id"] in provider["models"]
-                )
+                if row["id"] not in retired and not row["id"].endswith(":batch")
             ]
             store.replace_models(provider["id"], models)
             messages.append(f"{provider['id']}: synced {len(models)} models")
