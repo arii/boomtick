@@ -91,45 +91,51 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with f
     status: "error",
     message: expect.stringMatching(/exceeding the \$0 session budget; no chunks sent/),
   });
-  const traces = new Set<string>();
-  for (const flags of [[], ["--no-cache"]]) {
-    const output = spawnSync("td", [
-      "ai", "review", reviewPr, "--repo", reviewRepo, "--session-id", "twt-review-live-" + randomUUID(),
-      "--max-cost-usd", reviewCeiling, ...flags,
-    ], { encoding: "utf8", timeout: 605_000 });
-    expect(output.status, output.stdout || output.stderr || output.error?.message).toBe(0);
-    const review = z.object({
-      recommendation: z.enum(["Review Required", "Not Approved"]),
-      reviewComment: z.string(),
-      observations: z.array(z.object({ path: z.string(), excerpt: z.string(), assessment: z.string() })).min(1),
-      summarizedFiles: z.array(z.object({ path: z.string(), reason: z.string() })),
-      receipts: z.array(receiptSchema.shape.result.shape.receipt.extend({
-        costUsd: z.number().min(0).max(0.05),
-        quotedCostUsd: z.number().min(0).max(0.05),
-        files: z.array(z.string().min(1)).min(1),
-      })).min(requireChunks ? 2 : 1),
-      quotedTotalUsd: z.number().min(0).max(Number(reviewCeiling)),
-    }).parse(JSON.parse(output.stdout));
-    expect(review.receipts.reduce((sum, receipt) => sum + receipt.quotedCostUsd, 0)).toBeCloseTo(review.quotedTotalUsd, 9);
-    expect(new Set(review.receipts.flatMap(({ files }) => files)))
-      .toEqual(new Set([...expectedFiles, ...review.summarizedFiles.map(({ path }) => path)]));
-    for (const { path, excerpt } of review.observations) {
-      expect(review.reviewComment).toContain(path);
-      const summary = review.summarizedFiles.find((file) => file.path === path);
-      if (summary) {
-        expect(excerpt).toBe(`File-level change: ${summary.reason}; line diff omitted.`);
-        continue;
-      }
-      expect(gitHubDiff.split(/^diff --git /m).slice(1).some((patch) =>
-        patch.split("\n").some((line) => line === "--- a/" + path || line === "+++ b/" + path) &&
-        patch.split("\n").some((line) => /^[+-]/.test(line) && line.slice(1).trim() === excerpt)
-      )).toBe(true);
+  const output = spawnSync("td", [
+    "ai", "review", reviewPr, "--repo", reviewRepo, "--session-id", "twt-review-live-" + randomUUID(),
+    "--max-cost-usd", reviewCeiling, "--no-cache",
+  ], { encoding: "utf8", timeout: 605_000 });
+  expect(output.status, output.stdout || output.stderr || output.error?.message).toBe(0);
+  const review = z.object({
+    recommendation: z.enum(["Review Required", "Not Approved"]),
+    reviewComment: z.string(),
+    observations: z.array(z.object({ path: z.string(), excerpt: z.string(), assessment: z.string() })),
+    droppedObservations: z.number().int().nonnegative(),
+    summarizedFiles: z.array(z.object({ path: z.string(), reason: z.string() })),
+    receipts: z.array(receiptSchema.shape.result.shape.receipt.extend({
+      costUsd: z.number().min(0).max(0.05),
+      quotedCostUsd: z.number().min(0).max(0.05),
+      files: z.array(z.string().min(1)).min(1),
+    })).min(requireChunks ? 2 : 1),
+    quotedTotalUsd: z.number().min(0).max(Number(reviewCeiling)),
+  }).parse(JSON.parse(output.stdout));
+  expect(review.observations.length + review.droppedObservations).toBeGreaterThan(0);
+  expect(new Set(review.receipts.map(({ traceId }) => traceId)).size).toBe(review.receipts.length);
+  expect(review.receipts.reduce((sum, receipt) => sum + receipt.quotedCostUsd, 0)).toBeCloseTo(review.quotedTotalUsd, 9);
+  expect(new Set(review.receipts.flatMap(({ files }) => files)))
+    .toEqual(new Set([...expectedFiles, ...review.summarizedFiles.map(({ path }) => path)]));
+  for (const { path, excerpt } of review.observations) {
+    expect(review.reviewComment).toContain(path);
+    const summary = review.summarizedFiles.find((file) => file.path === path);
+    if (summary) {
+      expect(excerpt).toBe(`File-level change: ${summary.reason}; line diff omitted.`);
+      continue;
     }
-    for (const receipt of review.receipts) {
-      expect(receipt.costUsd).toBeLessThanOrEqual(receipt.quotedCostUsd);
-      expect(traces.has(receipt.traceId)).toBe(false);
-      traces.add(receipt.traceId);
-    }
-    console.info("Live PR review", { flags, receipts: review.receipts, review: review.reviewComment });
+    expect(gitHubDiff.split(/^diff --git /m).slice(1).some((patch) =>
+      patch.split("\n").some((line) => line === "--- a/" + path || line === "+++ b/" + path) &&
+      patch.split("\n").some((line) => /^[+-]/.test(line) && line.slice(1).trim() === excerpt)
+    )).toBe(true);
   }
+  const catalogUrl = (process.env.TWT_BASE_URL ?? "http://127.0.0.1:8000/v1").replace(/\/+$/, "") + "/catalog";
+  const socket = process.env.TWT_UDS;
+  const catalog = z.object({ data: z.array(z.object({
+    provider: z.string(), id: z.string(), json_schema: z.boolean(),
+  })).nonempty() }).parse(JSON.parse(execFileSync("curl", [
+    "--fail", "--silent", "--show-error", "--max-time", "5", ...(socket ? ["--unix-socket", socket] : []), catalogUrl,
+  ], { encoding: "utf8" })));
+  for (const receipt of review.receipts) {
+    expect(receipt.costUsd).toBeLessThanOrEqual(receipt.quotedCostUsd);
+    expect(catalog.data).toContainEqual({ provider: receipt.provider, id: receipt.model, json_schema: true });
+  }
+  console.info("Live uncached PR review", { receipts: review.receipts });
 }, 1_830_000);

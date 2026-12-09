@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { connectTwt, twtCostCeilingSchema, twtPayload, twtSessionIdSchema } from "../providers/twt.js";
+import { connectTwt, twtCostCeilingSchema, twtJsonPayload, twtSessionIdSchema } from "../providers/twt.js";
 
 const REQUEST_COST_CEILING_USD = 0.05;
 const NANO_USD_PER_USD = 1_000_000_000;
@@ -22,10 +22,9 @@ const reviewOutput = z.object({
   })).min(1).max(4),
 });
 
-const tool = {
+const responseSchema = {
   name: "record_review",
-  description: "Record up to four concrete, patch-specific review observations.",
-  parameters: z.toJSONSchema(reviewOutput, { target: "draft-7" }),
+  schema: z.toJSONSchema(reviewOutput, { target: "draft-7" }),
 };
 
 const LOCKFILES = new Set([
@@ -137,9 +136,9 @@ export async function reviewPatch(raw: unknown) {
     throw new Error("PR has no reviewable text changes.");
   }
   const client = await connectTwt({ sessionId, maxCostUsd: REQUEST_COST_CEILING_USD }, "coding_cost_quote");
-  const chunks: { payload: ReturnType<typeof twtPayload>; groups: FileChanges[]; quotedCostUsd: number }[] = [];
+  const chunks: { payload: ReturnType<typeof twtJsonPayload>; groups: FileChanges[]; quotedCostUsd: number }[] = [];
   async function plan(batch: FileChanges[]): Promise<void> {
-    const payload = twtPayload(tool, formatGroups(batch),
+    const payload = twtJsonPayload(responseSchema, formatGroups(batch),
       "Review the complete supplied hunks for concrete regressions. Use the exact path and numeric changeId of the first changed line in the excerpt. Copy that line or contiguous lines in the same hunk, including diff prefixes but omitting [ID] labels. Explain how the cited change causes the defect, not just a concern. For test assertions, follow execution in the new version (context and + lines), including the last assignment, selection or state transition before the assertion. Do not assume code or test steps outside the supplied hunks. If required context is missing, report a verification note, not a warning or error. File-level entries can only be notes (copy their full text as excerpt). Do not claim tests passed or approve the PR.",
       { maxTokens: 4096, reasoningEffort: "none" });
     const quotedCostUsd = await client.quote(payload);
@@ -183,19 +182,30 @@ export async function reviewPatch(raw: unknown) {
   const grounded = [];
   for (const [index, chunk] of chunks.entries()) {
     try {
-      const call = await client.complete(chunk.payload, chunk.quotedCostUsd);
+      const call = await client.completeJson(chunk.payload, chunk.quotedCostUsd);
       const receipt = {
         ...call.receipt, quotedCostUsd: chunk.quotedCostUsd, files: chunk.groups.map(({ path }) => path),
         droppedObservations: 0, droppedFindings: 0,
       };
       receipts.push(receipt);
-      let observations;
-      try {
-        ({ observations } = reviewOutput.parse(JSON.parse(call.arguments)));
-      } catch {
-        throw new Error(`TwT review failed output validation (trace ${receipt.traceId}).`);
+      const trace = `(trace ${receipt.traceId})`;
+      if (call.finishReason === "length") {
+        throw new Error(`TwT review JSON output truncated at ${chunk.payload.max_tokens} tokens ${trace}.`);
       }
-      const evidence = groundObservations(chunk.groups, observations);
+      if (!call.content?.trim()) {
+        throw new Error(`TwT review returned no JSON content ${trace}.`);
+      }
+      let json: unknown;
+      try {
+        json = JSON.parse(call.content);
+      } catch {
+        throw new Error(`TwT review returned malformed JSON ${trace}.`);
+      }
+      const parsed = reviewOutput.safeParse(json);
+      if (!parsed.success) {
+        throw new Error(`TwT review JSON did not match the review schema ${trace}.`);
+      }
+      const evidence = groundObservations(chunk.groups, parsed.data.observations);
       receipt.droppedObservations = evidence.droppedObservations;
       receipt.droppedFindings = evidence.droppedFindings;
       grounded.push(...evidence.grounded);
