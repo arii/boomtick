@@ -118,13 +118,14 @@ def ux_diff(ctx, base, head, routes, viewports, output_dir):
     except ValueError as exc:
         raise click.BadParameter(str(exc)) from exc
     report = result["markdown_path"]
-    if result["status"] == "error":
-        err(
-            ctx,
-            f"UX diff found regressions or capture failures. Report: {report}",
-            data=result,
-        )
-    out(ctx, f"UX diff found no regressions. Report: {report}", data=result)
+    if result["status"] == "success":
+        out(ctx, f"UX diff found no regressions. Report: {report}", data=result)
+        return
+    err(
+        ctx,
+        f"UX diff found regressions or capture failures. Report: {report}",
+        data=result,
+    )
 
 
 @ux.command()

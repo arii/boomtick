@@ -25,7 +25,7 @@ it("keeps file-level summaries compact in a real Git patch without hiding source
     };
     for (const path of Object.keys(summaries)) write(path, "OMITTED_OLD_CONTENT\n");
     write("old.bin", Buffer.from([0, 1]));
-    write("app/source.ts", "export const version = 1;\n");
+    write("app/source.ts", "const edition = 'stable';\nexport const version = 1;\n");
     git("add", "--all");
     git("-c", "user.name=Integration Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "before");
     unlinkSync(join(cwd, "old source.ts"));
@@ -33,7 +33,7 @@ it("keeps file-level summaries compact in a real Git patch without hiding source
     for (const [path, reason] of Object.entries(summaries)) {
       if (reason !== "deleted") write(path, "OMITTED_NEW_CONTENT\n".repeat(2000));
     }
-    write("app/source.ts", "export const version = 2;\n");
+    write("app/source.ts", "const edition = 'stable';\nexport const version = 2;\n");
     const diff = git("diff", "--no-ext-diff", "HEAD");
     const files = git("diff", "--name-only", "-z", "HEAD").split("\0").slice(0, -1);
     expect(diff.length).toBeGreaterThan(100_000);
@@ -46,6 +46,12 @@ it("keeps file-level summaries compact in a real Git patch without hiding source
     }
     expect(groups.find(({ path }) => path === "app/source.ts")?.lines.map(({ text }) => text))
       .toEqual(["-export const version = 1;", "+export const version = 2;"]);
+    const source = groups.find(({ path }) => path === "app/source.ts")!;
+    const [{ hunk }] = source.lines;
+    expect(source.hunks?.get(hunk!)).toEqual([
+      { text: " const edition = 'stable';" },
+      ...source.lines.map(({ id, text }) => ({ id, text })),
+    ]);
     expect(JSON.stringify(groups)).not.toContain("OMITTED_");
   } finally {
     rmSync(cwd, { recursive: true, force: true });
