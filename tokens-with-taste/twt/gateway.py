@@ -281,9 +281,12 @@ def settle_refusal(attempt):
 def settle_trace_cost(trace):
     called = [a for a in trace["attempts"] if a["called"]]
     known = sum(a["cost_usd"] for a in called if a["cost_usd"] is not None)
-    complete = (bool(called) or trace["http_status"] == 499) and all(
-        a["cost_usd"] is not None for a in called
-    )
+    error = (trace.get("response") or {}).get("error")
+    complete = (
+        bool(called)
+        or trace["http_status"] == 499
+        or (isinstance(error, dict) and error.get("type") == "session_cap_reached")
+    ) and all(a["cost_usd"] is not None for a in called)
     trace.update(
         known_cost_usd=known,
         cost_complete=complete,
@@ -302,7 +305,6 @@ def settle_trace_cost(trace):
     ]
     if called and not complete and all(value is not None for value in reserves):
         trace.update(cost_upper_bound_usd=sum(reserves), cost_basis="upper_bound")
-    error = (trace.get("response") or {}).get("error")
     if isinstance(error, dict) and "billing_status" in error:
         error["billing_status"] = trace["billing_status"]
     return called
@@ -777,6 +779,7 @@ class Gateway:
         size = estimate_request_tokens(body)
         disabled = disabled_providers()
         paid_block = None
+        ceiling_blocked = False
         retry_at = []
         current = self.cooldown_time()
         best = None
@@ -834,11 +837,12 @@ class Gateway:
                             {**body, "model": model["id"]}, model
                         ).get("cost_upper_bound_usd")
                         if bound is None or bound > max_cost:
+                            ceiling_blocked = True
                             continue
                 rank = model_rank(model)
                 if best_rank is None or rank < best_rank:
                     best, best_rank = (provider, model), rank
-        return best, paid_block, min(retry_at, default=None)
+        return best, paid_block, ceiling_blocked, min(retry_at, default=None)
 
     def model_block(self, provider, model, size, *, skip_wait=False):
         """Return (reason, hard) when per-model state rules the model out, else None.
@@ -905,8 +909,6 @@ class Gateway:
         disconnected=None,
         max_cost=None,
     ):
-        if session and self.store.session_spend(session) >= self.session_cap:
-            return self.session_cap_error(), 402, {"X-Cost-Usd": "0"}
         trace_id = trace_id or str(uuid.uuid4())
         if not self.store.reserve_trace(trace_id):
             return (
@@ -975,6 +977,9 @@ class Gateway:
             "request": original_body,
             "response": None,
         }
+        if session and self.store.session_spend(session) >= self.session_cap:
+            trace["http_status"] = 402
+            return self.finish_trace(trace, self.session_cap_error(), started, None)
         catalog = catalog_models(self.store, self.providers)
         absent = set()
         response_payload = None
@@ -996,8 +1001,9 @@ class Gateway:
                 return trace["response"], 500, trace_headers(trace)
         strong = body.get("model") in ("route:strong", "route:coding")
         retry_at = None
+        ceiling_blocked = False
         if strong:
-            choice, paid_block, retry_at = self.select_strong(
+            choice, paid_block, ceiling_blocked, retry_at = self.select_strong(
                 catalog, body, privacy, max_cost, budget
             )
             pending = deque([choice] if choice else [])
@@ -1241,6 +1247,7 @@ class Gateway:
                     or None in committed
                     or sum(committed) + bound > max_cost
                 ):
+                    ceiling_blocked = True
                     attempt["reason"] = (
                         "request cost ceiling: paid attempt cost cannot be bounded"
                         if bound is None or None in committed
@@ -1501,7 +1508,12 @@ class Gateway:
                 for a in trace["attempts"]
             )
             message = "No provider available. " + (
-                reasons or "No healthy catalog model meets the request constraints."
+                reasons
+                or (
+                    "Request cost ceiling excludes all otherwise eligible models."
+                    if ceiling_blocked
+                    else "No healthy catalog model meets the request constraints."
+                )
             )
             if absent:
                 message += ". Missing environment variables: " + ", ".join(
@@ -1547,6 +1559,9 @@ class Gateway:
             trace["http_status"] = (
                 502 if any(a["called"] for a in trace["attempts"]) else 503
             )
+        return self.finish_trace(trace, response_payload, started, context)
+
+    def finish_trace(self, trace, response_payload, started, context):
         trace["response"] = response_payload
         called = settle_trace_cost(trace)
         trace["overloaded_attempts"] = [
@@ -1718,6 +1733,7 @@ def create_app(store=None, client=None, configuration=None):
                 key: trace.get(key)
                 for key in (
                     "trace_id",
+                    "session_id",
                     "provider",
                     "model",
                     "cost_usd",
@@ -1735,6 +1751,11 @@ def create_app(store=None, client=None, configuration=None):
             # successful reply. Keep response-level trace usage unchanged for
             # response quality flags, but reconcile receipts with the report.
             attempts = [a for a in trace["attempts"] if a["called"]]
+            receipt["upstream_attempts"] = len(attempts)
+            if not attempts and trace["http_status"] in {402, 503}:
+                error = trace["response"]["error"]
+                receipt["error_type"] = error["type"]
+                receipt["reason"] = error["message"]
             receipt["usage_complete"] = bool(attempts) and all(
                 a.get(field) is not None
                 for a in attempts
