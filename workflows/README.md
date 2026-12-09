@@ -34,14 +34,21 @@ To review a real GitHub PR without posting or approving it:
 td ai review 123 --repo owner/repo --session-id "review-$(uuidgen)" --max-cost-usd 0.01
 ```
 
-The CLI submits the patch to TwT and requires each observation to quote a
-changed line from its named file. A successful review includes a cost receipt
-and still requires human review. `--no-cache` bypasses cached GitHub inputs;
-the TwT review is never cached.
+The CLI asks a TwT gateway advertising `coding_cost_quote` whether the patch
+fits the per-request ceiling before sending any completion. It splits an
+oversized patch by file, or by changed lines if a single file cannot fit.
+Chunks share the same session and each has the supplied request ceiling.
+Every observation must cite a changed line from its own chunk. A successful
+review includes combined observations and a `receipts` array (trace, provider,
+model, settled cost, and files per chunk). A failed chunk fails the review
+and reports receipts collected before the failure. `--no-cache` bypasses
+cached GitHub inputs; the TwT review is never cached.
 
 Run the opt-in live MCP/CLI integration test on S5 with
 `BOOMTICK_LIVE_TWT=1 pnpm --filter @arii/boomtick-mcp test src/mcp/twt.live.test.ts`
 after building/installing the candidate MCP and making the candidate CLI
 available on PATH. It uses a dedicated session and a $0.01 ceiling for each call.
 Set `BOOMTICK_LIVE_REVIEW_REPO` and `BOOMTICK_LIVE_REVIEW_PR` to a repository
-and PR with a small, text-only patch to include the live review test.
+and PR to include the live review test. Set `BOOMTICK_LIVE_REVIEW_CHUNKS=1`
+to require multiple chunks and `BOOMTICK_LIVE_REVIEW_CEILING` to set the
+approved per-request ceiling for that test.
