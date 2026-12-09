@@ -168,6 +168,22 @@ def estimate_request_tokens(body):
     return -(-chars // 4) + output
 
 
+def nonstreaming_body(body):
+    body = {**body, "stream": False}
+    body.pop("stream_options", None)
+    return body
+
+
+def daily_budget():
+    value = os.environ.get("TWT_DAILY_BUDGET_USD")
+    if value is None:
+        return None
+    value = float(value)
+    if not 0 <= value < float("inf"):
+        raise ValueError
+    return value
+
+
 def eligible_models(catalog, provider, body):
     candidates = [m for m in catalog if m["provider"] == provider["id"] and m["chat"]]
     requested = body.get("model", "default")
@@ -952,8 +968,7 @@ class Gateway:
     ):
         started = self.clock()
         original_body = dict(body)
-        body = {**body, "stream": False}
-        body.pop("stream_options", None)
+        body = nonstreaming_body(body)
         trace = {
             "trace_id": trace_id or str(uuid.uuid4()),
             "timestamp": now(),
@@ -984,21 +999,17 @@ class Gateway:
         absent = set()
         response_payload = None
         context = None
-        budget = os.environ.get("TWT_DAILY_BUDGET_USD")
-        if budget is not None:
-            try:
-                budget = float(budget)
-                if not 0 <= budget < float("inf"):
-                    raise ValueError
-            except ValueError:
-                trace["response"] = {
-                    "error": {
-                        "message": "TWT_DAILY_BUDGET_USD must be a finite nonnegative number"
-                    }
+        try:
+            budget = daily_budget()
+        except ValueError:
+            trace["response"] = {
+                "error": {
+                    "message": "TWT_DAILY_BUDGET_USD must be a finite nonnegative number"
                 }
-                trace["http_status"] = 500
-                self.store.save_trace(trace)
-                return trace["response"], 500, trace_headers(trace)
+            }
+            trace["http_status"] = 500
+            self.store.save_trace(trace)
+            return trace["response"], 500, trace_headers(trace)
         strong = body.get("model") in ("route:strong", "route:coding")
         retry_at = None
         ceiling_blocked = False
@@ -1613,7 +1624,7 @@ def create_app(store=None, client=None, configuration=None):
         return {
             "object": "list",
             # Clients that need a hard spend bound check this before sending X-Max-Cost-Usd.
-            "features": ["request_cost_ceiling", "task_routing"],
+            "features": ["request_cost_ceiling", "task_routing", "coding_cost_quote"],
             "data": [
                 {
                     "id": f"{m['provider']}/{m['id']}",
@@ -1648,6 +1659,47 @@ def create_app(store=None, client=None, configuration=None):
     @app.get("/v1/spend/openai")
     async def openai_spend():
         return storage.openai_spend_today(split=True)
+
+    @app.post("/v1/chat/completions/quote")
+    async def quote(request: Request):
+        origin = request.headers.get("origin")
+        if origin is not None and not loopback_origin(origin):
+            return error_response("Only loopback origins are allowed", 403)
+        if (
+            request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            != "application/json"
+        ):
+            return error_response("Content-Type must be application/json", 415)
+        try:
+            body = await request.json()
+            max_cost = float(request.headers.get("X-Max-Cost-Usd", "nan"))
+        except ValueError:
+            return error_response("Invalid JSON or request cost ceiling", 400)
+        if not 0 <= max_cost < float("inf"):
+            return error_response("Expected a finite nonnegative cost ceiling", 400)
+        if (
+            not isinstance(body, dict)
+            or body.get("model") != "route:coding"
+            or not isinstance(body.get("messages"), list)
+            or not body["messages"]
+        ):
+            return error_response("Expected route:coding and nonempty messages", 400)
+        try:
+            budget = daily_budget()
+        except ValueError:
+            return error_response("Invalid TWT_DAILY_BUDGET_USD", 500)
+        choice, paid_block, ceiling_blocked, _ = gateway.select_strong(
+            catalog_models(storage, gateway.providers),
+            nonstreaming_body(body),
+            request.headers.get("X-Privacy", "standard").lower(),
+            max_cost,
+            budget,
+        )
+        if choice:
+            return {"fits": True}
+        if ceiling_blocked and not paid_block:
+            return {"fits": False}
+        return error_response(paid_block or "No eligible coding model to quote", 503)
 
     @app.post("/v1/chat/completions")
     async def complete(request: Request):

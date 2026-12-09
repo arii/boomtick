@@ -33,7 +33,7 @@ def _run_twt(ctx, operation, payload):
             input=json.dumps(payload),
             capture_output=True,
             text=True,
-            timeout=100,
+            timeout=600 if operation == "review" else 100,
         )
     except FileNotFoundError:
         err(ctx, "Install the current boomtick-mcp package to run TwT commands.")

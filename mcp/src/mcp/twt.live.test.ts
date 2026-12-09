@@ -65,6 +65,8 @@ it.skipIf(!live)("reports an unavailable TwT socket instead of bypassing it", ()
 
 const reviewPr = process.env.BOOMTICK_LIVE_REVIEW_PR;
 const reviewRepo = process.env.BOOMTICK_LIVE_REVIEW_REPO;
+const reviewCeiling = process.env.BOOMTICK_LIVE_REVIEW_CEILING ?? "0.01";
+const requireChunks = process.env.BOOMTICK_LIVE_REVIEW_CHUNKS === "1";
 
 it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with fresh TwT receipts including --no-cache", () => {
   if (!reviewPr || !reviewRepo) throw new Error("Set the live review PR and repository.");
@@ -73,14 +75,17 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with f
   const traces = new Set<string>();
   for (const flags of [[], ["--no-cache"]]) {
     const output = spawnSync("td", [
-      "ai", "review", reviewPr, "--repo", reviewRepo, "--session-id", sessionId, "--max-cost-usd", "0.01", ...flags,
-    ], { encoding: "utf8", timeout: 105_000 });
+      "ai", "review", reviewPr, "--repo", reviewRepo, "--session-id", sessionId, "--max-cost-usd", reviewCeiling, ...flags,
+    ], { encoding: "utf8", timeout: 605_000 });
     expect(output.status, output.stdout || output.stderr || output.error?.message).toBe(0);
     const review = z.object({
       recommendation: z.enum(["Review Required", "Not Approved"]),
       reviewComment: z.string(),
       observations: z.array(z.object({ path: z.string(), excerpt: z.string(), assessment: z.string() })).min(1),
-      receipt: receiptSchema.shape.result.shape.receipt,
+      receipts: z.array(receiptSchema.shape.result.shape.receipt.extend({
+        costUsd: z.number().min(0).max(Number(reviewCeiling)),
+        files: z.array(z.string().min(1)).min(1),
+      })).min(requireChunks ? 2 : 1),
     }).parse(JSON.parse(output.stdout));
     for (const { path, excerpt } of review.observations) {
       expect(review.reviewComment).toContain(path);
@@ -89,8 +94,10 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("reviews a real GitHub patch with f
         patch.split("\n").some((line) => /^[+-]/.test(line) && line.slice(1).trim() === excerpt)
       )).toBe(true);
     }
-    expect(traces.has(review.receipt.traceId)).toBe(false);
-    traces.add(review.receipt.traceId);
-    console.info("Live PR review", { flags, receipt: review.receipt, review: review.reviewComment });
+    for (const receipt of review.receipts) {
+      expect(traces.has(receipt.traceId)).toBe(false);
+      traces.add(receipt.traceId);
+    }
+    console.info("Live PR review", { flags, receipts: review.receipts, review: review.reviewComment });
   }
-}, 220_000);
+}, 1_220_000);
