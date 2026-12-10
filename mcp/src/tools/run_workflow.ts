@@ -22,7 +22,7 @@ export async function describeWorkflowRegistry(): Promise<unknown> {
 }
 
 export async function runWorkflowHandler({
-  workflow, message, repeat, text, sessionId, maxCostUsd,
+  workflow, message, repeat, text, sessionId, maxCostUsd, parameters,
 }: RunWorkflowInput): Promise<RunWorkflowResponse> {
   const { runWorkflowGateway, registry } = await getGateway();
   try {
@@ -32,8 +32,12 @@ export async function runWorkflowHandler({
     if (workflow === "structured_extract" && (message != null || repeat != null)) {
       throw new Error("Use text, sessionId and maxCostUsd for structured_extract; message and repeat are for echo.");
     }
-    const input = { message: message ?? undefined, repeat: repeat ?? undefined, text: text ?? undefined, sessionId: sessionId ?? undefined, maxCostUsd: maxCostUsd ?? undefined };
-    const receipt = await runWorkflowGateway({ workflow, input }, { registry });
+    const flat = Object.fromEntries(Object.entries({ message, repeat, text, sessionId, maxCostUsd })
+      .filter(([, value]) => value != null));
+    if (parameters != null && Object.keys(flat).length) {
+      throw new Error("Pass workflow arguments in parameters or as flat fields, not both.");
+    }
+    const receipt = await runWorkflowGateway({ workflow, input: parameters ?? flat }, { registry });
     return {
       message: null,
       code: null,
