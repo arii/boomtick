@@ -18,6 +18,8 @@ export default tseslint.config(
       'node_modules/**',
       'dist/**',
       'build/**',
+      'cli/build/**',
+      'cli/dev_tools/dist/**',
       'artifacts/**',
       '.github/**',
       'mcp/dist/**',
