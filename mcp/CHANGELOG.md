@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.14.0](https://github.com/arii/boomtick/compare/mcp-v0.13.1...mcp-v0.14.0) (2026-12-10)
+
+
+### Features
+
+* capped TwT-backed structured extraction and td ai review (fixes tech-dancer[#4855](https://github.com/arii/boomtick/issues/4855)) ([#1588](https://github.com/arii/boomtick/issues/1588)) ([40edc4c](https://github.com/arii/boomtick/commit/40edc4c5cd7119357a065d18485942fbf448556c))
+* **mcp:** expose td ux diff as flat-schema td_ux_diff tool ([#1598](https://github.com/arii/boomtick/issues/1598)) ([#1599](https://github.com/arii/boomtick/issues/1599)) ([5155902](https://github.com/arii/boomtick/commit/5155902a2b58718ae972815a67d220d6d1840027))
+* **mcp:** flatten github_pr and run_workflow input schemas, no $defs/$ref ([#1581](https://github.com/arii/boomtick/issues/1581)) ([#1585](https://github.com/arii/boomtick/issues/1585)) ([45f0c6e](https://github.com/arii/boomtick/commit/45f0c6eb2932b3cc8a3d1bd63e29f62d4abd46e0))
+* **review:** split capped PR reviews into ceiling-fitting chunks ([#1592](https://github.com/arii/boomtick/issues/1592)) ([a2f297c](https://github.com/arii/boomtick/commit/a2f297c2250ff10e94c06be243a623394ee4d52b))
+* **review:** summarize deleted, lockfile, generated and snapshot files as file-level headers; add --quote-only ([#1597](https://github.com/arii/boomtick/issues/1597)) ([8362652](https://github.com/arii/boomtick/commit/836265207cf04aeed1c1828ba1c38621fb9d8c51))
+* **workflows:** TwT-backed verify_and_review, issue_brief, triage_to_issue with sessionId/maxCostUsd caps and exact-head receipts; move agent-ledger-intake private ([#1613](https://github.com/arii/boomtick/issues/1613)) ([#1614](https://github.com/arii/boomtick/issues/1614)) ([efc0092](https://github.com/arii/boomtick/commit/efc00925f5411a1acb170347a9fd4232c9450195))
+
+
+### Bug Fixes
+
+* **cli:** GitHub cache in XDG user cache, never the target checkout ([#1608](https://github.com/arii/boomtick/issues/1608)) ([#1609](https://github.com/arii/boomtick/issues/1609)) ([46ee3e1](https://github.com/arii/boomtick/commit/46ee3e18d07eccc59d855b254197c50cf6ff25f1))
+* **mcp:** boomtick-mcp --help prints usage and exits without starting the server ([#1617](https://github.com/arii/boomtick/issues/1617)) ([#1618](https://github.com/arii/boomtick/issues/1618)) ([175e414](https://github.com/arii/boomtick/commit/175e414e4af6098c956777ef8c8df7f7e0e4a40c))
+* **review:** ground findings in exact diff hunks; explicit td ux diff exit codes ([#1602](https://github.com/arii/boomtick/issues/1602)) ([#1603](https://github.com/arii/boomtick/issues/1603)) ([f7c9214](https://github.com/arii/boomtick/commit/f7c92146cafb64df5fb9f42f319c318d3e95c107))
+* **review:** request native JSON Schema output; report truncation/malformed/schema-mismatch distinctly ([#1610](https://github.com/arii/boomtick/issues/1610)) ([9d21a1d](https://github.com/arii/boomtick/commit/9d21a1da0ba9c8b8b6c0bb4eb1ce5489757a380f))
+* **review:** return a verdict with dropped-finding counts when no findings are grounded ([#1611](https://github.com/arii/boomtick/issues/1611)) ([#1612](https://github.com/arii/boomtick/issues/1612)) ([ebf8f81](https://github.com/arii/boomtick/commit/ebf8f816d3af5dcf9c733ef94d0f686e259ad660))
+* **review:** review the full PR patch via the chunk planner; budget-gated by total quote ([#1593](https://github.com/arii/boomtick/issues/1593)) ([8eaa76d](https://github.com/arii/boomtick/commit/8eaa76d4d159b37639888eb13262eb07b685d3e1))
+* **td:** strict unknown flags, loud --quote-review, structured-issue validation, ux diff exit ([#1600](https://github.com/arii/boomtick/issues/1600)) ([#1601](https://github.com/arii/boomtick/issues/1601)) ([9cbcac1](https://github.com/arii/boomtick/commit/9cbcac198eda78e803a2d7b612ce6d6e6c2e3650))
+
 ## [0.13.1](https://github.com/arii/boomtick/compare/mcp-v0.13.0...mcp-v0.13.1) (2026-11-25)
 
 

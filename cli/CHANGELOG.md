@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.26.0](https://github.com/arii/boomtick/compare/cli-v0.25.1...cli-v0.26.0) (2026-12-10)
+
+
+### Features
+
+* capped TwT-backed structured extraction and td ai review (fixes tech-dancer[#4855](https://github.com/arii/boomtick/issues/4855)) ([#1588](https://github.com/arii/boomtick/issues/1588)) ([40edc4c](https://github.com/arii/boomtick/commit/40edc4c5cd7119357a065d18485942fbf448556c))
+* **mcp:** expose td ux diff as flat-schema td_ux_diff tool ([#1598](https://github.com/arii/boomtick/issues/1598)) ([#1599](https://github.com/arii/boomtick/issues/1599)) ([5155902](https://github.com/arii/boomtick/commit/5155902a2b58718ae972815a67d220d6d1840027))
+* **mcp:** flatten github_pr and run_workflow input schemas, no $defs/$ref ([#1581](https://github.com/arii/boomtick/issues/1581)) ([#1585](https://github.com/arii/boomtick/issues/1585)) ([45f0c6e](https://github.com/arii/boomtick/commit/45f0c6eb2932b3cc8a3d1bd63e29f62d4abd46e0))
+* **review:** split capped PR reviews into ceiling-fitting chunks ([#1592](https://github.com/arii/boomtick/issues/1592)) ([a2f297c](https://github.com/arii/boomtick/commit/a2f297c2250ff10e94c06be243a623394ee4d52b))
+* **review:** summarize deleted, lockfile, generated and snapshot files as file-level headers; add --quote-only ([#1597](https://github.com/arii/boomtick/issues/1597)) ([8362652](https://github.com/arii/boomtick/commit/836265207cf04aeed1c1828ba1c38621fb9d8c51))
+* **ux:** td ux diff — before/after visual, overflow and SEO/DOM capture for PR review ([#1594](https://github.com/arii/boomtick/issues/1594)) ([#1596](https://github.com/arii/boomtick/issues/1596)) ([757a80b](https://github.com/arii/boomtick/commit/757a80b7a1ced142efed9054f84ce2d469dad0c9))
+* **workflows:** TwT-backed verify_and_review, issue_brief, triage_to_issue with sessionId/maxCostUsd caps and exact-head receipts; move agent-ledger-intake private ([#1613](https://github.com/arii/boomtick/issues/1613)) ([#1614](https://github.com/arii/boomtick/issues/1614)) ([efc0092](https://github.com/arii/boomtick/commit/efc00925f5411a1acb170347a9fd4232c9450195))
+
+
+### Bug Fixes
+
+* **cli:** GitHub cache in XDG user cache, never the target checkout ([#1608](https://github.com/arii/boomtick/issues/1608)) ([#1609](https://github.com/arii/boomtick/issues/1609)) ([46ee3e1](https://github.com/arii/boomtick/commit/46ee3e18d07eccc59d855b254197c50cf6ff25f1))
+* **cli:** support Agent Ledger intake format in td validate-issue and verify-scope ([#1577](https://github.com/arii/boomtick/issues/1577)) ([b749f31](https://github.com/arii/boomtick/commit/b749f3119a4949d2c42cfc7f6e41d7733bac2d77))
+* **review:** ground findings in exact diff hunks; explicit td ux diff exit codes ([#1602](https://github.com/arii/boomtick/issues/1602)) ([#1603](https://github.com/arii/boomtick/issues/1603)) ([f7c9214](https://github.com/arii/boomtick/commit/f7c92146cafb64df5fb9f42f319c318d3e95c107))
+* **review:** review the full PR patch via the chunk planner; budget-gated by total quote ([#1593](https://github.com/arii/boomtick/issues/1593)) ([8eaa76d](https://github.com/arii/boomtick/commit/8eaa76d4d159b37639888eb13262eb07b685d3e1))
+* **submit:** stage deletions, tolerate phantom scope paths ([#1523](https://github.com/arii/boomtick/issues/1523)) ([cc7624f](https://github.com/arii/boomtick/commit/cc7624f6c140b40b7727aa9c73a6dd803fdbc711))
+* **td:** default-branch-aware worktree audit and explicit-repo GitHub reads ([#1587](https://github.com/arii/boomtick/issues/1587)) ([d7773aa](https://github.com/arii/boomtick/commit/d7773aa665c8cf20b279de250394fbd89f7c6a1f))
+* **td:** scope check covers untracked/nested/root files; worktree audit flags only changed lines ([#1591](https://github.com/arii/boomtick/issues/1591)) ([88ceb75](https://github.com/arii/boomtick/commit/88ceb75fbd7710485c0fc9b54865c64ed8a76f99))
+* **td:** strict unknown flags, loud --quote-review, structured-issue validation, ux diff exit ([#1600](https://github.com/arii/boomtick/issues/1600)) ([#1601](https://github.com/arii/boomtick/issues/1601)) ([9cbcac1](https://github.com/arii/boomtick/commit/9cbcac198eda78e803a2d7b612ce6d6e6c2e3650))
+* **ux-report:** keep separate drafts when route slugs collide ([#1566](https://github.com/arii/boomtick/issues/1566)) ([#1569](https://github.com/arii/boomtick/issues/1569)) ([386197e](https://github.com/arii/boomtick/commit/386197ee67a78f9ce4ed8e7044a65ab3dc7b053a))
+* **ux:** screenshots-only mode captures without running the audit ([#1570](https://github.com/arii/boomtick/issues/1570)) ([#1572](https://github.com/arii/boomtick/issues/1572)) ([07ad1cf](https://github.com/arii/boomtick/commit/07ad1cf61b256c882a8168170bcdc8bf0afe4b70))
+* **worktree,submit:** reuse existing issue branch and PR on redispatch ([#1527](https://github.com/arii/boomtick/issues/1527)) ([8a480fb](https://github.com/arii/boomtick/commit/8a480fb90e5807fe796bb3eadc032098e3d30330))
+* **worktree:** stop linking node_modules into issue worktrees ([#1543](https://github.com/arii/boomtick/issues/1543)) ([ed663d6](https://github.com/arii/boomtick/commit/ed663d6e2ccc678200ddfa5fe5911c8dfce182e8))
+
+
+### Documentation
+
+* **agents:** enforce S5 container-only coding and Agent Ledger host guard ([#1579](https://github.com/arii/boomtick/issues/1579)) ([b76b1b0](https://github.com/arii/boomtick/commit/b76b1b0722fc27512f6255cb7ad3fc4bd021b825))
+
 ## [0.25.1](https://github.com/arii/boomtick/compare/cli-v0.25.0...cli-v0.25.1) (2026-11-29)
 
 
