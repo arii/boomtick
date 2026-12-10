@@ -7,14 +7,12 @@ import { runWorkflowHandler } from "./tools/run_workflow.js";
 
 async function main() {
   const [flag, ...extra] = process.argv.slice(2);
-  if (extra.length || (flag !== undefined && !["--extract", "--review", "--quote-review"].includes(flag))) {
+  if (extra.length || (flag !== undefined && !["--extract", "--workflow", "--review", "--quote-review"].includes(flag))) {
     throw new Error(`Unsupported boomtick-mcp arguments: ${process.argv.slice(2).join(" ")}`);
   }
-  if (flag === "--extract") {
-    const input = RunWorkflowInputSchema.parse({
-      ...JSON.parse(await text(process.stdin)),
-      workflow: "structured_extract",
-    });
+  if (flag === "--extract" || flag === "--workflow") {
+    const raw = JSON.parse(await text(process.stdin));
+    const input = RunWorkflowInputSchema.parse(flag === "--extract" ? { ...raw, workflow: "structured_extract" } : raw);
     const receipt = await runWorkflowHandler(input);
     console.log(JSON.stringify(receipt));
     if (receipt.status !== "success") process.exitCode = 1;

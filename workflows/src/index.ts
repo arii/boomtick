@@ -1,11 +1,13 @@
 import { WorkflowRegistry } from "./registry.js";
 import { createEchoWorkflow } from "./workflows/echo.js";
+import { createFactoryWorkflows } from "./workflows/factory.js";
 import { createStructuredExtractWorkflow } from "./workflows/structured_extract.js";
 
 export function createDefaultRegistry(): WorkflowRegistry {
   const registry = new WorkflowRegistry();
   registry.register(createEchoWorkflow());
   registry.register(createStructuredExtractWorkflow());
+  for (const workflow of createFactoryWorkflows()) registry.register(workflow);
   return registry;
 }
 

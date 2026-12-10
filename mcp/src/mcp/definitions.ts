@@ -206,5 +206,5 @@ export const MCP_TOOLS: Tool[] = [
   toolEntry("td_verify_scope", "Gate worktree changes against a spec file (exit 0 iff in scope).", TdVerifyScopeInputJsonSchema, TdVerifyScopeResponseJsonSchema),
   toolEntry("td_audit_worktree", "Audit worktree changes for slop/AST violations with optional blast-radius impact analysis.", TdAuditWorktreeInputJsonSchema, TdAuditWorktreeResponseJsonSchema),
   toolEntry("td_ux_diff", "Compare served revisions with Playwright screenshots and UX/SEO checks before opening a frontend PR. A regression or capture failure is a tool error with artifact paths.", TdUxDiffInputJsonSchema, TdUxDiffResponseJsonSchema),
-  toolEntry("run_workflow", "Run a constrained, fixed-graph workflow from the workflows registry (boomtick://workflows/registry). Pass message and optional repeat for echo, or text, sessionId and maxCostUsd for structured_extract. Structured extraction returns the TwT trace, provider, model and cost.", RunWorkflowInputJsonSchema, RunWorkflowResponseJsonSchema),
+  toolEntry("run_workflow", "Run a fixed workflow. Pass workflow and parameters, using the input schema in boomtick://workflows/registry. Factory workflows return exact-head and TwT receipts.", RunWorkflowInputJsonSchema, RunWorkflowResponseJsonSchema),
 ];

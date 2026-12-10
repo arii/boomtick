@@ -416,6 +416,9 @@ class RunWorkflowInput(CamelCaseModel):
         ...,
         description="Registered workflow id (see the boomtick://workflows/registry resource for ids and input schemas).",
     )
+    parameters: Optional[Dict[str, Any]] = Field(
+        None, description="Arguments matching the selected workflow's registry schema."
+    )
     message: Optional[str] = Field(
         None, min_length=1, description="Required for echo: message to echo back."
     )

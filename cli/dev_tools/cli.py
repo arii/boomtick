@@ -14,6 +14,7 @@ from dev_tools.commands import (
     mcp_repo,
     ops,
     sessions,
+    workflows,
 )
 from dev_tools.commands.core import (
     LazyOrchestrator,
