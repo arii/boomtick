@@ -1,8 +1,9 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { expect, it } from "vitest";
@@ -10,8 +11,21 @@ import { expect, it } from "vitest";
 const entry = fileURLToPath(new URL("../index.ts", import.meta.url));
 const nodeArgs = ["--import", "tsx", entry];
 
+it("prints standalone help without reading stdin", async () => {
+  const { stdout, stderr } = await promisify(execFile)(process.execPath, [...nodeArgs, "--help"], {
+    timeout: 10_000,
+  });
+  expect(stderr).toBe("");
+  expect(stdout).toContain("Usage: boomtick-mcp");
+  expect(stdout).toContain("MCP server over stdio");
+  expect(stdout).toContain("one JSON object from stdin");
+  for (const flag of ["--help", "--workflow", "--extract", "--review", "--quote-review"]) {
+    expect(stdout).toContain(flag);
+  }
+}, 15_000);
+
 it("rejects unknown options before consuming review input", () => {
-  for (const flags of [["--unknown"], ["--review", "--quote-only"]]) {
+  for (const flags of [["--unknown"], ["--review", "--quote-only"], ["--help", "--review"]]) {
     const result = spawnSync(process.execPath, [...nodeArgs, ...flags], {
       input: "",
       encoding: "utf8",
