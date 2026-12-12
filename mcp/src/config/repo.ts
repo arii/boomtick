@@ -45,7 +45,7 @@ let perRepoConfigSnapshot: PerRepoConfigSnapshot | null = null;
 /**
  * Read github_repo from the project_config.json governing startDir — the
  * caller's own repo declaration. This is the most specific repo signal and
- * outranks machine-global configuration (e.g. `td config view`), which may
+ * outranks machine-global configuration (e.g. the maintenance config job), which may
  * point at an unrelated repo.
  */
 export function readPerRepoGithubRepo(startDir?: string): string | undefined {

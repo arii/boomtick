@@ -2,13 +2,12 @@
 """Deep-agent track: td commands the deep agent relies on must exist and work.
 
 Covers:
-- `td preflight` repo-awareness (audit skip, base-ref discovery)
+- Operator preflight repo-awareness (audit skip, base-ref discovery)
 """
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from dev_tools.cli import cli
 from dev_tools.orchestrator import Orchestrator
 
 

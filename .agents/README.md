@@ -73,7 +73,7 @@ MCP tools — do not invoke directly unless a workflow explicitly instructs it.
 - `package_json` — dependency and script metadata
 
 It is rebuilt by `pnpm run agent:prime` (manual). The `post-merge` hook in
-`scripts/hooks/` runs `td init` after a pull or merge; nothing runs on branch
+`scripts/hooks/` runs `python3 -m dev_tools.maintenance initialize` after a pull or merge; nothing runs on branch
 switch.
 
 If the index is stale, run `pnpm run agent:prime` before any agent operation.

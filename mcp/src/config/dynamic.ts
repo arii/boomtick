@@ -1,4 +1,4 @@
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { z } from "zod";
 import { findRepoRoot } from "./repo.js";
 
@@ -28,17 +28,16 @@ export function initializeConfig(targetCwd?: string): DynamicConfig {
 
   try {
     const cwd = findRepoRoot(targetCwd);
-    const cmd = `td config view`;
-    const output = execSync(cmd, {
+    const output = execFileSync("python3", ["-m", "dev_tools.maintenance", "config"], {
       cwd,
       encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
     cachedDynamicConfig = DynamicConfigSchema.parse(JSON.parse(output));
     return cachedDynamicConfig;
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    const errorPrefix = `CRITICAL: Failed to load dynamic config from Python CLI. Ensure Python 3 is installed and cli is in your PYTHONPATH. Details: ${message}`;
+    const errorPrefix = `CRITICAL: Failed to load dynamic config from Python CLI. Use the Python environment with the matching BoomTick CLI installed and start MCP in a configured checkout. Details: ${message}`;
 
     if (process.env.NODE_ENV === "development" || process.env.CI === "true") {
       throw new Error(errorPrefix);

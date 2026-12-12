@@ -3,8 +3,6 @@ import { runTDCli } from "./tdCli.js";
 import type { TDCliResponse, TDMultiRepoEntry } from "./tdCli.js";
 import * as shellModule from "./shell.js";
 import type { ShellResult } from "./shell.js";
-import * as sessionManager from "./session_manager.js";
-import { repoContextHandler } from "../tools/repo.context.js";
 
 function shellOk(stdout: string): ShellResult {
   return { exitCode: 0, stdout, stderr: "", durationMs: 0, command: "td" };
@@ -23,7 +21,7 @@ describe("runTDCli type boundary (issue 1222)", () => {
     vi.spyOn(shellModule, "runCommand").mockResolvedValueOnce(
       shellOk(JSON.stringify({ status: "error", message: "boom" })),
     );
-    await expect(runTDCli(["gh", "view"], "view PR")).rejects.toThrow(
+    await expect(runTDCli(["read-pr", "1"], "view PR")).rejects.toThrow(
       "Failed to view PR: boom",
     );
   });
@@ -32,7 +30,7 @@ describe("runTDCli type boundary (issue 1222)", () => {
     vi.spyOn(shellModule, "runCommand").mockResolvedValueOnce(
       shellOk("this is not json"),
     );
-    await expect(runTDCli(["repo", "ci-logs"])).rejects.toThrow(
+    await expect(runTDCli(["read-pr", "1"])).rejects.toThrow(
       "non-JSON output",
     );
   });
@@ -45,7 +43,7 @@ describe("runTDCli type boundary (issue 1222)", () => {
       durationMs: 0,
       command: "td",
     });
-    await expect(runTDCli(["agent", "submit-pr"], "submit")).rejects.toThrow(
+    await expect(runTDCli(["submit-issue", "1"], "submit")).rejects.toThrow(
       "Failed to submit: denied",
     );
   });
@@ -54,21 +52,10 @@ describe("runTDCli type boundary (issue 1222)", () => {
     vi.spyOn(shellModule, "runCommand").mockResolvedValueOnce(
       shellOk(JSON.stringify({ status: "success" })),
     );
-    const out = await runTDCli(["multi-repo", "status"]);
+    const out = await runTDCli(["read-repo-context"]);
     expect(out.status).toBe("success");
     expect(out.repos).toBeUndefined();
     expect(out.total).toBeUndefined();
-  });
-
-  it("defaults missing repos/total to [] and 0 at the ecosystem consumer", async () => {
-    vi.spyOn(shellModule, "runCommand").mockResolvedValueOnce(
-      shellOk(JSON.stringify({ status: "success" })),
-    );
-    vi.spyOn(sessionManager, "recordToolReceipt").mockImplementation(() => {});
-    const res = await repoContextHandler({ scope: "all" });
-    if (!("ecosystem" in res) || !res.ecosystem) throw new Error("expected ecosystem response");
-    expect(res.repos).toEqual([]);
-    expect(res.total).toBe(0);
   });
 
   it("types the known fields so rows are TDMultiRepoEntry, extras stay unknown", () => {
@@ -93,7 +80,7 @@ describe("runTDCli reliability (audit H1)", () => {
     vi.spyOn(shellModule, "runCommand").mockResolvedValueOnce(
       shellOk('warning: stale index detected\n{"status": "success", "repos": []}'),
     );
-    const out = await runTDCli(["multi-repo", "status"]);
+    const out = await runTDCli(["read-repo-context"]);
     expect(out.status).toBe("success");
     expect(out.repos).toEqual([]);
   });
@@ -102,7 +89,7 @@ describe("runTDCli reliability (audit H1)", () => {
     vi.spyOn(shellModule, "runCommand").mockResolvedValueOnce(
       shellOk("warning: nothing useful here"),
     );
-    await expect(runTDCli(["repo", "ci-logs"])).rejects.toThrow("non-JSON output");
+    await expect(runTDCli(["read-pr", "1"])).rejects.toThrow("non-JSON output");
   });
 
   it("surfaces an error status that follows a warn prefix", async () => {
@@ -118,22 +105,22 @@ describe("runTDCli reliability (audit H1)", () => {
     const spy = vi
       .spyOn(shellModule, "runCommand")
       .mockResolvedValueOnce(shellOk('{"status": "success"}'));
-    await runTDCli(["multi-repo", "status"]);
-    expect(spy).toHaveBeenCalledWith("td", ["multi-repo", "status"], { timeout: 60_000 });
+    await runTDCli(["read-repo-context"]);
+    expect(spy).toHaveBeenCalledWith("td", ["read-repo-context"], { timeout: 60_000 });
   });
 
   it("passes a generous default timeout for index-building subcommands", async () => {
     const spy = vi
       .spyOn(shellModule, "runCommand")
       .mockResolvedValue(shellOk('{"status": "success"}'));
-    await runTDCli(["init", "--json"]);
-    await runTDCli(["audit-code", "--worktree", "/tmp/wt", "--json"]);
-    await runTDCli(["rag", "query", "--query", "q", "--json"]);
-    expect(spy).toHaveBeenNthCalledWith(1, "td", ["init", "--json"], { timeout: 600_000 });
-    expect(spy).toHaveBeenNthCalledWith(2, "td", ["audit-code", "--worktree", "/tmp/wt", "--json"], {
+    await runTDCli(["--json", "start-issue", "1"]);
+    await runTDCli(["--json", "check-issue", "1"]);
+    await runTDCli(["--json", "search-context", "q"]);
+    expect(spy).toHaveBeenNthCalledWith(1, "td", ["--json", "start-issue", "1"], { timeout: 600_000 });
+    expect(spy).toHaveBeenNthCalledWith(2, "td", ["--json", "check-issue", "1"], {
       timeout: 600_000,
     });
-    expect(spy).toHaveBeenNthCalledWith(3, "td", ["rag", "query", "--query", "q", "--json"], {
+    expect(spy).toHaveBeenNthCalledWith(3, "td", ["--json", "search-context", "q"], {
       timeout: 600_000,
     });
   });
@@ -142,7 +129,7 @@ describe("runTDCli reliability (audit H1)", () => {
     const spy = vi
       .spyOn(shellModule, "runCommand")
       .mockResolvedValueOnce(shellOk('{"status": "success"}'));
-    await runTDCli(["init", "--json"], "initialize repo", { timeoutMs: 1234 });
-    expect(spy).toHaveBeenCalledWith("td", ["init", "--json"], { timeout: 1234 });
+    await runTDCli(["--json", "start-issue", "1"], "initialize repo", { timeoutMs: 1234 });
+    expect(spy).toHaveBeenCalledWith("td", ["--json", "start-issue", "1"], { timeout: 1234 });
   });
 });

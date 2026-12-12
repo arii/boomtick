@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, realpath, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { realpath, readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import { END, START, StateGraph } from "@langchain/langgraph";
@@ -141,18 +140,16 @@ async function verifyAndReview(input: z.infer<typeof reviewInput>, { root, head,
   const { base, spec } = await step("pin_inputs", async () => ({
     base: await reviewBase(root, head), spec: await exactSpec(root, head, input.specFile),
   }));
-  const audit = await step("audit_code", async () => z.object({ passed: z.literal(true) }).passthrough().parse(
-    await td(root, ["audit-code", "--worktree", root]),
-  ));
-  const scope = await step("verify_scope", async () => z.object({ passed: z.literal(true) }).passthrough().parse(
-    await td(root, ["verify-scope", "--worktree", root, "--spec-file", spec.file]),
-  ));
+  const gates = await step("check_issue", async () => z.object({
+    passed: z.literal(true),
+    checks: z.object({ audit: z.unknown(), scope: z.unknown() }),
+  }).passthrough().parse(await td(root, ["check-issue", "--spec-file", spec.file], 600_000)));
+  const { audit, scope } = gates.checks;
   const ux = input.ux;
   const uxDiff = ux ? await step("ux_diff", async () => {
     await Promise.all([assertServedRevision(ux.baseUrl, base), assertServedRevision(ux.headUrl, head)]);
-    const output = await mkdtemp(join(tmpdir(), "boomtick-ux-"));
-    const result = await td(root, ["ux", "diff", "--base", ux.baseUrl, "--head", ux.headUrl,
-      "--routes", ux.routes.join(","), "--out", output], 240_000);
+    const result = await td(root, ["diff-ux", "--base", ux.baseUrl, "--head", ux.headUrl,
+      "--routes", ux.routes.join(",")], 240_000);
     await Promise.all([assertServedRevision(ux.baseUrl, base), assertServedRevision(ux.headUrl, head)]);
     return result;
   }) : null;
@@ -187,16 +184,16 @@ async function extract<S extends z.ZodType>(input: Common, schema: S, name: stri
 async function issueBrief(input: z.infer<typeof briefInput>, { root, head, step }: RunContext): Promise<FlowResult> {
   const issue = await step("read_issue", async () => {
     await assertRemote(root, input.repo);
-    return issueSchema.parse((await td(root, ["gh", "issue-view", String(input.issue), "--repo", input.repo])).issue);
+    return issueSchema.parse((await td(root, ["read-issue", String(input.issue), "--repo", input.repo])).issue);
   });
   const context = await step("rag_context", async () => {
     const primary = dirname(await gitRoot(root, "--git-common-dir"));
-    const result = await td(root, ["rag", "query", "--repo-root", primary, "--query", issue.title, "--top-k", "5"], 120_000);
+    const result = await td(root, ["search-context", "--repo", primary, "--", issue.title], 120_000);
     const hits = z.array(z.object({
       filepath: z.string().min(1), start_line: z.number().int().positive(), end_line: z.number().int().positive(),
     })).parse(result.hits);
     if (!hits.length) throw new Error("No matching RAG context; make sure the primary checkout has a current local index.");
-    return Promise.all(hits.map(async ({ filepath, start_line, end_line }) => {
+    return Promise.all(hits.slice(0, 5).map(async ({ filepath, start_line, end_line }) => {
       if (isAbsolute(filepath) || filepath.includes(":") || normalize(filepath).startsWith(`..${sep}`) ||
           basename(filepath).startsWith(".env")) throw new Error("Unsafe path in RAG index.");
       const lines = (await command(root, "git", ["show", `${head}:${filepath}`])).split("\n");

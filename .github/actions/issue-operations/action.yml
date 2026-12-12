@@ -66,7 +66,7 @@ runs:
       env:
         ISSUE_NUM: ${{ inputs.issue_number }}
       run: |
-        td gh validate-issue --issue-number "$ISSUE_NUM" --post-comments --execute
+        python3 -m dev_tools.maintenance validate-github-issue --issue-number "$ISSUE_NUM" --post-comments --execute
       shell: bash
 
     # --- VALIDATE SPEC ---
@@ -87,7 +87,7 @@ runs:
         VALID_JSON="$(mktemp "/tmp/spec-valid-${ISSUE_NUM}-XXXX.json")"
         gh issue view "$ISSUE_NUM" --json title,body \
           --jq '"# \(.title)\n\n\(.body)"' > "$SPEC_FILE"
-        if td validate-issue --file "$SPEC_FILE" --json > "$VALID_JSON" 2>/dev/null; then
+        if td --json validate-spec "$SPEC_FILE" > "$VALID_JSON" 2>/dev/null; then
           VALID=true
         else
           VALID="$(python3 -c "import json; print('true' if json.load(open('$VALID_JSON')).get('valid') else 'false')" 2>/dev/null || echo false)"
@@ -102,7 +102,7 @@ runs:
           HEADLINE='### Design-spec validation: invalid'
         fi
         ERRORS="$(python3 -c "import json; print('\n'.join('- ' + e for e in json.load(open('$VALID_JSON')).get('errors', [])))" 2>/dev/null || true)"
-        BODY="$(printf '%s\n%s\n\n%s\n\n%s' "$MARKER" "$HEADLINE" "${ERRORS:-No errors.}" '_Reported by the validate-spec check (td validate-issue)._')"
+        BODY="$(printf '%s\n%s\n\n%s\n\n%s' "$MARKER" "$HEADLINE" "${ERRORS:-No errors.}" '_Reported by the validate-spec check (td validate-spec)._')"
         gh label create spec-valid --color 0E8A16 \
           --description 'Design spec passed validation' 2>/dev/null || true
         gh label create spec-invalid --color B60205 \
@@ -210,7 +210,7 @@ runs:
     - name: Find and Resolve Conflicts
       if: inputs.operation == 'resolve-conflicts'
       run: |
-        td gh resolve
+        python3 -m dev_tools.maintenance resolve-file
       shell: bash
 
     - name: Validate Resolution

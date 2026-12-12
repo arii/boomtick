@@ -20,7 +20,7 @@
 - Stop on runtime mismatch, missing authentication, stale context, or failed preflight; report the exact mismatch instead of bypassing it.
 - Read applicable workflow contracts in `.agents/workflows/` for PR review, UX audit, or CI repair tasks.
 - Never edit generated artifacts or credentials directly. Trace generated schemas/dist output back to source and rebuild.
-- Run `td preflight` before submitting or finalizing changes.
+- Run `python3 -m dev_tools.maintenance preflight` before submitting or finalizing changes.
 
 ## Setup and runtime
 
@@ -50,7 +50,7 @@ pnpm run lint
 pnpm run type-check
 pnpm run type-check:python
 pnpm run verify:schemas
-td preflight
+python3 -m dev_tools.maintenance preflight
 ```
 
 Single-test examples:

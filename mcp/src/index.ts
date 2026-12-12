@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { text } from "node:stream/consumers";
 import { BoomtickMCPServer } from "./mcp/server.js";
-import { initializeConfig } from "./config.js";
 import { RunWorkflowInputSchema } from "./tools/contract.js";
 import { runWorkflowHandler } from "./tools/run_workflow.js";
 
@@ -56,7 +55,6 @@ async function main() {
     return;
   }
 
-  initializeConfig();
   await new BoomtickMCPServer().run();
 }
 

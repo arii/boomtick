@@ -88,23 +88,6 @@ def test_sanitize_name():
     assert wt.sanitize_name("---") == ""
 
 
-def test_cli_create_list_remove(repo):
-    runner = CliRunner()
-    created = runner.invoke(
-        cli, ["worktree", "create", "cli-demo", "--path", str(repo)]
-    )
-    assert created.exit_code == 0, created.output
-    payload = json.loads(created.output)
-    assert payload["branch"] == "cli-demo"
-    wid = payload["worktreeId"]
-    listed = runner.invoke(cli, ["worktree", "list", "--path", str(repo)])
-    assert json.loads(listed.output)["worktrees"][0]["worktreeId"] == wid
-    removed = runner.invoke(cli, ["worktree", "remove", wid, "--path", str(repo)])
-    assert json.loads(removed.output)["status"] == "removed"
-    listed = runner.invoke(cli, ["worktree", "list", "--path", str(repo)])
-    assert json.loads(listed.output)["worktrees"] == []
-
-
 @pytest.fixture()
 def origin_repo(tmp_path):
     root = tmp_path / "origin-repo"
@@ -277,24 +260,28 @@ def test_fast_forward_main_ref_refuses_diverged(tmp_path, origin_repo):
     assert "diverged" in note
 
 
-def test_cli_create_issue(origin_repo):
+def test_cli_create_issue(origin_repo, monkeypatch):
+    monkeypatch.chdir(origin_repo)
     runner = CliRunner()
     created = runner.invoke(
         cli,
         [
-            "worktree",
-            "create",
-            "--issue",
+            "start-issue",
             "99",
-            "--repo-root",
+            "--repo",
             str(origin_repo),
-            "--json",
         ],
     )
     assert created.exit_code == 0, created.output
     payload = json.loads(created.output)
     assert payload["worktreeId"] == "issue-99"
-    assert payload["status"] == "ready"
+    assert payload["status"] == "success"
+    status = runner.invoke(cli, ["issue-status", "99"])
+    assert status.exit_code == 0, status.output
+    evidence = json.loads(status.output)
+    assert evidence["branch"] == "agent/issue-99"
+    assert evidence["head"] == payload["base_sha"]
+    assert evidence["dirty"] is False
 
 
 @pytest.mark.parametrize("dirty", [False, True])

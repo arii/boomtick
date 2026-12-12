@@ -9,6 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from dev_tools.cli import cli
+from dev_tools.maintenance import maintenance
 from dev_tools.services import vector_store as vs
 
 
@@ -267,7 +268,9 @@ def test_query_index_broken_store_raises(repo, tmp_path):
 @pytest.mark.skipif(not HAS_CHROMA, reason="needs chromadb + sentence-transformers")
 def test_cli_rag_index_query_init(repo, tmp_path):
     runner = CliRunner()
-    indexed = runner.invoke(cli, ["rag", "index", "--repo-root", str(repo), "--json"])
+    indexed = runner.invoke(
+        maintenance, ["index-context", "--repo-root", str(repo), "--json"]
+    )
     assert indexed.exit_code == 0, indexed.output
     payload = json.loads(indexed.output)
     assert payload["status"] == "ready"
@@ -276,15 +279,10 @@ def test_cli_rag_index_query_init(repo, tmp_path):
     queried = runner.invoke(
         cli,
         [
-            "rag",
-            "query",
-            "--repo-root",
-            str(repo),
-            "--query",
+            "search-context",
             "widget",
-            "--top-k",
-            "3",
-            "--json",
+            "--repo",
+            str(repo),
         ],
     )
     assert queried.exit_code == 0, queried.output
@@ -292,7 +290,9 @@ def test_cli_rag_index_query_init(repo, tmp_path):
     assert set(payload) >= {"status", "query", "hits", "count"}
     assert isinstance(payload["hits"], list)
 
-    inited = runner.invoke(cli, ["init", "--repo-root", str(repo), "--json"])
+    inited = runner.invoke(
+        maintenance, ["initialize", "--repo-root", str(repo), "--json"]
+    )
     assert inited.exit_code == 0, inited.output
     payload = json.loads(inited.output)
     assert set(payload) >= {

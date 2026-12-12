@@ -5,7 +5,7 @@
 # - cli-schema.json (pydantic models): via `td schema --generate`
 #   when td is on PATH, else `python3 -m dev_tools.schema_gen`.
 # - cli-commands-schema.json (command tree): regenerated as a side
-#   effect of `td context-warm` (build-repo-context.py); not built
+#   effect of `python3 -m dev_tools.maintenance warm-context` (build-repo-context.py); not built
 #   here because a full context build is too heavy for a hook.
 set -u
 cd "$(git rev-parse --show-toplevel 2>/dev/null || echo .)" || exit 0

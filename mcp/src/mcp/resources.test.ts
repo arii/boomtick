@@ -3,8 +3,7 @@ import { BoomtickMCPServer } from "./server.js";
 import { MCP_RESOURCES, MCP_RESOURCE_TEMPLATES } from "./definitions.js";
 import fs from "fs/promises";
 import * as gitLibModule from "../lib/git.js";
-import * as tdCliModule from "../lib/tdCli.js";
-import * as gitPrModule from "../tools/github.pr.js";
+import * as shellModule from "../lib/shell.js";
 
 vi.mock("fs/promises");
 vi.mock("../config.js", () => ({
@@ -13,8 +12,7 @@ vi.mock("../config.js", () => ({
   },
 }));
 vi.mock("../lib/git.js", () => ({ getChangedFiles: vi.fn() }));
-vi.mock("../lib/tdCli.js", () => ({ runTDCli: vi.fn() }));
-vi.mock("../tools/github.pr.js", () => ({ githubPrHandler: vi.fn() }));
+vi.mock("../lib/shell.js", () => ({ runCommand: vi.fn() }));
 
 type TestContent = { uri: string; mimeType: string; text: string };
 
@@ -66,11 +64,7 @@ describe("MCP resource handlers (URI consistency)", () => {
 
     vi.mocked(fs.readFile).mockResolvedValue("mock-file-content");
     vi.mocked(gitLibModule.getChangedFiles).mockResolvedValue([{ status: "M", path: "src/a.ts" }]);
-    vi.mocked(tdCliModule.runTDCli).mockResolvedValue({ runs: [] });
-    vi.mocked(gitPrModule.githubPrHandler).mockResolvedValue({
-      diff: { diffText: "mock-diff" },
-      ciLogs: { logs: "mock-logs" },
-    } as never);
+    vi.mocked(shellModule.runCommand).mockResolvedValue({ stdout: "[]", stderr: "", exitCode: 0, durationMs: 1, command: "gh" });
   });
 
   afterEach(() => {

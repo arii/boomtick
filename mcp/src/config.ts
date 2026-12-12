@@ -75,7 +75,7 @@ export const config = {
   },
   get githubOwner() {
     // The caller's own project_config.json declaration wins over machine-global
-    // `td config view`, which may point at an unrelated repo (e.g. tech-dancer).
+    // the maintenance config job, which may point at an unrelated repo (e.g. tech-dancer).
     const perRepoGithubRepo = readPerRepoGithubRepo();
     if (perRepoGithubRepo) {
       return perRepoGithubRepo.split("/")[0];

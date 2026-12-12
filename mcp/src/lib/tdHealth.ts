@@ -6,11 +6,8 @@ export interface TdPreflightResult {
   reason?: string;
 }
 
-// Runs `td doctor` once at startup. Deliberately non-fatal: a missing or
-// broken td only degrades the td.* tools, and the server must stay up to
-// report the problem through boomtick_health.
 export function checkTdAvailability(cwd: string): TdPreflightResult {
-  const result = spawnSync("td", ["doctor"], {
+  const result = spawnSync("td", ["schema"], {
     encoding: "utf-8",
     cwd,
     shell: false, // Explicitly disabled to clear Semgrep rules
@@ -21,24 +18,8 @@ export function checkTdAvailability(cwd: string): TdPreflightResult {
   }
 
   if (result.status !== 0) {
-    return { available: false, reason: `td doctor returned exit code: ${result.status}` };
+    return { available: false, reason: `td schema returned exit code: ${result.status}` };
   }
 
   return { available: true };
-}
-
-// Startup preflight outcome, surfaced through boomtick_health. null until
-// the preflight has run.
-let preflight: TdPreflightResult | null = null;
-
-export function recordTdPreflight(result: TdPreflightResult): void {
-  preflight = result;
-}
-
-export function getTdPreflight(): TdPreflightResult | null {
-  return preflight;
-}
-
-export function resetTdPreflightForTests(): void {
-  preflight = null;
 }

@@ -1,14 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { BoomtickMCPServer } from "./server.js";
-import { MCP_TOOLS } from "./definitions.js";
+import { flatToolDefinitions } from "./flat-tools.js";
 import { config } from "../config.js";
 import fs from "fs/promises";
-import * as repoContextModule from "../tools/repo.context.js";
-import * as githubPrModule from "../tools/github.pr.js";
+import * as shellModule from "../lib/shell.js";
 import * as gitLibModule from "../lib/git.js";
 import * as tdCliModule from "../lib/tdCli.js";
-import * as tdValidateModule from "../tools/td.validate_issue.js";
-import * as tdInitModule from "../tools/td.init.js";
 
 vi.mock("fs/promises");
 vi.mock("../config.js", () => ({
@@ -212,7 +209,7 @@ describe("BoomtickMCPServer", () => {
 
     it("should handle repo://diff/:prNumber", async () => {
       const handler = requestHandlers.get("resources/read");
-      vi.spyOn(githubPrModule, "githubPrHandler").mockResolvedValue({ diff: { diffText: "diff --git a b" } });
+      vi.spyOn(shellModule, "runCommand").mockResolvedValue({ stdout: "diff --git a b", stderr: "", exitCode: 0, durationMs: 1, command: "gh" });
 
       const result = await handler!({
         method: "resources/read",
@@ -226,7 +223,7 @@ describe("BoomtickMCPServer", () => {
 
     it("should handle repo://ci/:prNumber", async () => {
       const handler = requestHandlers.get("resources/read");
-      vi.spyOn(githubPrModule, "githubPrHandler").mockResolvedValue({ ciLogs: { status: "success" } });
+      vi.spyOn(shellModule, "runCommand").mockResolvedValue({ stdout: '{"status":"success"}', stderr: "", exitCode: 0, durationMs: 1, command: "gh" });
 
       const result = await handler!({
         method: "resources/read",
@@ -282,7 +279,7 @@ describe("BoomtickMCPServer", () => {
 
     it("should handle mcp://ci/latest-run", async () => {
       const handler = requestHandlers.get("resources/read");
-      vi.spyOn(tdCliModule, "runTDCli").mockResolvedValue({ workflow_runs: [{ id: 1, status: "completed", conclusion: "success" }] });
+      vi.spyOn(shellModule, "runCommand").mockResolvedValue({ stdout: '[{"databaseId":1,"status":"completed","conclusion":"success"}]', stderr: "", exitCode: 0, durationMs: 1, command: "gh" });
 
       const result = await handler!({
         method: "resources/read",
@@ -291,7 +288,7 @@ describe("BoomtickMCPServer", () => {
 
       expect(result.contents[0].uri).toBe("mcp://ci/latest-run");
       expect(result.contents[0].mimeType).toBe("application/json");
-      expect(JSON.parse(result.contents[0].text)).toEqual({ workflow_runs: [{ id: 1, status: "completed", conclusion: "success" }] });
+      expect(JSON.parse(result.contents[0].text)).toEqual([{ databaseId: 1, status: "completed", conclusion: "success" }]);
     });
 
     it("should handle boomtick:// URIs", async () => {
@@ -333,24 +330,22 @@ describe("BoomtickMCPServer", () => {
       const result = await handler!({ method: "tools/list" });
       const names = result.tools.map((t: { name: string }) => t.name).sort();
       expect(names).toEqual([
-        "agent_submit_pr",
-        "github_create_issue",
-        "github_issue",
-        "github_pr",
-        "repo_context",
-        "repo_test",
-        "run_workflow",
-        "td_audit_worktree",
-        "td_init",
-        "td_rag",
-        "td_ux_diff",
-        "td_validate_issue",
-        "td_verify_scope",
+        "check_issue",
+        "diff_ux",
+        "issue_status",
+        "read_issue",
+        "read_pr",
+        "read_repo_context",
+        "review_issue",
+        "search_context",
+        "start_issue",
+        "submit_issue",
+        "validate_spec",
       ]);
     });
 
     it("publishes no schema definitions or references in tool inputs", () => {
-      for (const { name, inputSchema } of MCP_TOOLS) {
+      for (const { name, inputSchema } of flatToolDefinitions) {
         const keys: string[] = [];
         JSON.stringify(inputSchema, (key, value: unknown) => {
           keys.push(key);
@@ -374,68 +369,24 @@ describe("BoomtickMCPServer", () => {
   });
 
   describe("CallTool", () => {
-    it("should execute registered tool handler successfully", async () => {
+    it("rejects an issue write through the read-only tool", async () => {
       const handler = requestHandlers.get("tools/call");
-      vi.spyOn(repoContextModule, "repoContextHandler").mockResolvedValue({
-        server: { name: "boomtick", version: "1.0.0" },
-        packageScripts: { test: "vitest run" },
-      });
-
       const result = await handler!({
         method: "tools/call",
-        params: { name: "repo_context", arguments: {} },
+        params: { name: "read_issue", arguments: { issue: 123, comment: "must not post" } },
       });
-
-      expect(result).toEqual({
-        content: [{ type: "text", text: JSON.stringify({ server: { name: "boomtick", version: "1.0.0" }, packageScripts: { test: "vitest run" } }, null, 2) }],
-        structuredContent: { server: { name: "boomtick", version: "1.0.0" }, packageScripts: { test: "vitest run" } },
-      });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("Unrecognized key");
     });
 
-    it("should execute github_pr with an explicit include list", async () => {
+    it("rejects submission without explicit approval", async () => {
       const handler = requestHandlers.get("tools/call");
-      vi.spyOn(githubPrModule, "githubPrHandler").mockResolvedValue({ pr: { number: 123 }, reviews: [] });
-
-      const res = await handler!({
+      const result = await handler!({
         method: "tools/call",
-        params: { name: "github_pr", arguments: { prNumber: 123, include: ["reviews"] } },
+        params: { name: "submit_issue", arguments: { issue: 123, title: "Issue", base: "main" } },
       });
-      expect(res.structuredContent).toEqual({ pr: { number: 123 }, reviews: [] });
-    });
-
-    it("runs echo with flat workflow inputs", async () => {
-      const handler = requestHandlers.get("tools/call");
-      const res = await handler!({
-        method: "tools/call",
-        params: { name: "run_workflow", arguments: { workflow: "echo", message: "hello", repeat: 2 } },
-      });
-      expect(res.structuredContent).toMatchObject({
-        status: "success",
-        workflow: "echo",
-        result: { echoed: "hello", repeat: 2 },
-      });
-    });
-
-    it("rejects the old nested workflow input", async () => {
-      const handler = requestHandlers.get("tools/call");
-      const res = await handler!({
-        method: "tools/call",
-        params: { name: "run_workflow", arguments: { workflow: "echo", input: { message: "hello" } } },
-      });
-      expect(res.isError).toBe(true);
-      expect(res.content[0].text).toContain("Unrecognized key");
-    });
-
-    it("rejects arguments for the wrong workflow", async () => {
-      const handler = requestHandlers.get("tools/call");
-      const res = await handler!({
-        method: "tools/call",
-        params: { name: "run_workflow", arguments: { workflow: "echo", message: "hello", text: "wrong field" } },
-      });
-      expect(res.structuredContent).toMatchObject({
-        status: "error",
-        error: expect.stringContaining("text is for structured_extract"),
-      });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("approvePush");
     });
 
     it("should return not-found for pruned legacy tools", async () => {
@@ -443,6 +394,10 @@ describe("BoomtickMCPServer", () => {
       for (const name of [
         // Absorbed into consolidated tools (feat/mcp-tool-consolidation-15-to-9).
         "boomtick_health",
+        "run_workflow",
+        "repo_test",
+        "github_issue",
+        "td_init",
         "repo_read_agent_context",
         "repo_read_ci_logs",
         "repo_run_tests",
@@ -471,29 +426,15 @@ describe("BoomtickMCPServer", () => {
       }
     });
 
-    it("should execute td_validate_issue", async () => {
+    it("dispatches validate_spec to the flat CLI", async () => {
       const handler = requestHandlers.get("tools/call");
-      vi.spyOn(tdValidateModule, "tdValidateIssueHandler").mockResolvedValue({ valid: true });
-
-      const res = await handler!({
+      const run = vi.spyOn(tdCliModule, "runTDCli").mockResolvedValue({ valid: true });
+      const response = await handler!({
         method: "tools/call",
-        params: { name: "td_validate_issue", arguments: { file: "spec.md" } },
+        params: { name: "validate_spec", arguments: { file: "spec.md" } },
       });
-      expect(res.structuredContent).toEqual({ valid: true });
-    });
-
-    it("should execute td_init split tool (issue 1139, item 2)", async () => {
-      const handler = requestHandlers.get("tools/call");
-      vi.spyOn(tdInitModule, "tdInitHandler").mockResolvedValue({
-        status: "ready",
-      });
-
-      const res = await handler!({
-        method: "tools/call",
-        params: { name: "td_init", arguments: {} },
-      });
-
-      expect(res.structuredContent).toEqual({ status: "ready" });
+      expect(run).toHaveBeenCalledWith(["--json", "validate-spec", "--", "spec.md"]);
+      expect(response.structuredContent).toEqual({ valid: true });
     });
 
     it("should return error result for unknown tool", async () => {
@@ -512,15 +453,15 @@ describe("BoomtickMCPServer", () => {
 
     it("should return error result when tool execution throws error", async () => {
       const handler = requestHandlers.get("tools/call");
-      vi.spyOn(repoContextModule, "repoContextHandler").mockRejectedValue(new Error("repo_context failed"));
+      vi.spyOn(tdCliModule, "runTDCli").mockRejectedValue(new Error("context index missing"));
 
       const result = await handler!({
         method: "tools/call",
-        params: { name: "repo_context", arguments: {} },
+        params: { name: "read_repo_context", arguments: {} },
       });
 
       expect(result).toEqual({
-        content: [{ type: "text", text: "repo_context failed" }],
+        content: [{ type: "text", text: "context index missing" }],
         isError: true,
       });
     });

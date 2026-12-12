@@ -4,7 +4,7 @@ import importlib.util
 import json
 import pytest
 from click.testing import CliRunner
-from dev_tools.cli import cli
+from dev_tools.maintenance import maintenance
 from dev_tools.services.vector_store import VectorStore
 from dev_tools.services.ast_audit import ASTAuditor
 from dev_tools.orchestrator import Orchestrator
@@ -160,14 +160,16 @@ def test_orchestrator_preflight_skips_missing_scripts(tmp_path, mocker):
     ],
 )
 def test_preflight_cli_command(mocker, json_output, report, exit_code):
-    """Test running the td preflight CLI command via click runner."""
+    """Test running the operator preflight job via click runner."""
     mocker.patch(
         "dev_tools.orchestrator.Orchestrator.run_preflight",
         return_value=report,
     )
 
     runner = CliRunner()
-    result = runner.invoke(cli, ["--json" if json_output else "--no-json", "preflight"])
+    result = runner.invoke(
+        maintenance, ["--json" if json_output else "--no-json", "preflight"]
+    )
     assert result.exit_code == exit_code
     if json_output:
         assert json.loads(result.output) == {"status": "success", **report}

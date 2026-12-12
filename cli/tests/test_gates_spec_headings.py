@@ -1,12 +1,10 @@
 # pylint: disable=missing-docstring
 """Qualified Allowed/Forbidden Files headings in raw scope specs (#1300)."""
 
-import json
 import subprocess
 
 import pytest
-from click.testing import CliRunner
-from dev_tools.cli import cli
+from dev_tools.commands.gates_spec import verify_worktree_scope
 from dev_tools.commands.gates_spec import _spec_backtick_paths, _spec_section_lines
 
 ALLOWED = ("allowed files", "allowed")
@@ -101,19 +99,9 @@ def test_verify_scope_with_qualified_headings(tmp_path, allowed, forbidden):
     for name in ("widget", "shared", "admin"):
         with open(root / "src" / f"{name}.py", "a", encoding="utf-8") as handle:
             handle.write("change\n")
-    result = CliRunner().invoke(
-        cli,
-        [
-            "verify-scope",
-            "--spec-file",
-            str(spec),
-            "--worktree",
-            str(root),
-            "--json",
-        ],
-    )
-    assert result.exit_code == 1, result.output
-    data = json.loads(result.output)
+    result = verify_worktree_scope(str(spec), str(root), False, None)
+    assert result["passed"] is False
+    data = result
     # admin.py is genuinely forbidden; shared.py is both allowed and
     # forbidden, so allowed wins; widget.py is allowed.
     assert data["violations"] == ["src/admin.py"]

@@ -35,7 +35,7 @@ it("rejects unknown options before consuming review input", () => {
     expect(result.stderr).toContain("Unsupported boomtick-mcp arguments");
     expect(result.stdout).toBe("");
   }
-  const td = spawnSync("td", ["--unknown", "ai", "review", "1"], { encoding: "utf8" });
+  const td = spawnSync("td", ["--unknown", "review-issue", "1"], { encoding: "utf8" });
   expect(td.status, td.stderr).toBe(2);
   expect(td.stderr).toMatch(/No such option.*--unknown/);
 });
@@ -44,6 +44,7 @@ it("validates standard issue Markdown and rejects missing scope over MCP stdio",
   const repo = await mkdtemp(join(tmpdir(), "td-validate-issue-"));
   const client = new Client({ name: "td-gates-integration", version: "1" });
   try {
+    execFileSync("git", ["init", "--quiet", repo]);
     const file = join(repo, "issue.md");
     await writeFile(join(repo, "index.html"), "<h1>Example</h1>");
     const standard = [
@@ -60,14 +61,15 @@ it("validates standard issue Markdown and rejects missing scope over MCP stdio",
     ].join("\n");
     await client.connect(new StdioClientTransport({
       command: process.execPath,
-      args: nodeArgs,
+      args: ["--import", import.meta.resolve("tsx"), entry],
+      cwd: repo,
       env: { ...Object.fromEntries(Object.entries(process.env).filter(
         (entry): entry is [string, string] => entry[1] !== undefined
-      )), MCP_TRANSPORT: "stdio" },
+      )), MCP_TRANSPORT: "stdio", BOOMTICK_REPO_PATH: repo },
     }));
     const validate = () => client.callTool({
-      name: "td_validate_issue",
-      arguments: { file, repoRoot: repo },
+      name: "validate_spec",
+      arguments: { file },
     });
     await writeFile(file, standard);
     const valid = await validate();
@@ -113,8 +115,8 @@ it.skipIf(process.env.BOOMTICK_LIVE_GITHUB !== "1")("reads a GitHub issue over s
       },
     }));
     const result = await client.callTool({
-      name: "github_issue",
-      arguments: { repo: "microsoft/vscode", issueNumber: 1 },
+      name: "read_issue",
+      arguments: { repo: "microsoft/vscode", issue: 1 },
     });
     expect(status()).toBe(before);
     expect(result.structuredContent, JSON.stringify(result)).toMatchObject({

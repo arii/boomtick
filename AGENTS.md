@@ -12,27 +12,18 @@ Agent tooling in this repository is structured into three tiers:
 - **Tier 2 (`td` CLI - Secondary/Scripting Interface):** Python analytical CLI in `cli/`. Use `td` for local scripting, automated workflow execution, or as a direct fallback when MCP transport is unavailable.
 - **Tier 3 (Raw Shell Commands - Fallback/Execution):** Low-level shell execution (`git`, `pnpm`, `pytest`) for file modifications, build steps, or execution environments.
 
-### Tool Mapping Table
+### Agent tools
 
-The MCP surface is 12 tools plus the `run_workflow` gateway (13 registered): `repo_context`, `repo_test`, `github_issue`, `github_create_issue`, `github_pr`, `agent_submit_pr`, `td_init`, `td_rag`, `td_validate_issue`, `td_verify_scope`, `td_audit_worktree`, `td_ux_diff`, `run_workflow`. The retired names (`boomtick_health`, `repo_read_agent_context`, `repo_run_tests`, `github_get_pr`, `github_issue_view`, `github_issue_update`, `github_issue_comment`, `repo_read_ci_logs`, plus the pre-existing dead `github.get_pr_diff`, `github.search_open_prs`, `github.get_merge_conflict_files`) return a "Tool not found" error.
+Use `td schema` for the complete flat CLI and MCP `tools/list` for tool schemas.
+The MCP names use underscores and the CLI names use hyphens:
 
-| Task | Tier 1 (MCP) | Tier 2 (`td` CLI) | Tier 3 (Shell) |
-| :--- | :--- | :--- | :--- |
-| Read Agent Context Index | `repo_context` | `td context-warm` / `pnpm run agent:prime` | `cat .agent-context.json` |
-| Server Health / Config | `repo_context` (`server` field) | `td doctor` | N/A |
-| PR Code Review | `github_pr` (`include: ["diff", "reviews"]`) | `td ai review <PR> --session-id <ID> --max-cost-usd <USD>` | `gh pr diff <PR>` |
-| Search Open PRs | `github_pr` (`search: true, searchState: "open"`) | `td gh search-prs` | `gh pr list` |
-| View PR Details / Diff | `github_pr` (`include: ["diff"]`) | `td gh pr-diff <PR>` | `gh pr diff <PR>` |
-| Fetch CI Logs / Workflow Runs | `github_pr` (`include: ["ciLogs"]` / `["workflowRuns"]`) | `td repo ci-logs <PR>` | `gh run view --log` |
-| Resolve / Check Conflicts | `github_pr` (`include: ["conflicts"]`) | `td gh resolve` / `td gh merge-conflicts` | `git merge` |
-| Run UX / DOM Audits | N/A (Vitest suite) | `td ux audit` | `pnpm exec vitest` |
-| Compare served revisions before opening a frontend PR | `td_ux_diff` (`base`, `head`, `routes`; optional `viewports`, `outputDir`) | `td ux diff` | N/A |
-| Dispatch Local Session | N/A (local worktree sessions) | `td agent run` | N/A |
-| Run Test Suites | `repo_test` | `td test` | Run focused functional integration tests for the affected behavior; do not require a full unit suite. |
-| Multi-Repo Context & Status | `repo_context` (`scope: "all"`) | `td multi-repo status` / `td multi-repo context-warm` | N/A |
-| Run Constrained Workflows | `run_workflow` (registry: `boomtick://workflows/registry`) | N/A (workflows package) | N/A |
+- Read: `read_repo_context`, `read_issue`, `read_pr`, `search_context`.
+- Issue work: `validate_spec`, `start_issue`, `issue_status`, `check_issue`.
+- Evidence and submission: `diff_ux`, `review_issue`, `submit_issue`.
 
----
+Use native Git and GitHub for operations outside these tools, including CI logs,
+GitHub issue edits and merges. Repo maintenance and CI jobs use
+`python3 -m dev_tools.maintenance`; these are not agent tools.
 
 ## 2. MCP Configuration & Registration Instructions
 
@@ -41,9 +32,7 @@ The MCP surface is 12 tools plus the `run_workflow` gateway (13 registered): `re
 Agents or developers can run the automated configuration helper via `td`:
 
 ```bash
-td mcp install
-# or
-td mcp setup
+python3 -m dev_tools.maintenance install-mcp
 ```
 
 This command automatically detects installed agent hosts (Antigravity CLI, Claude Code, Cursor, VS Code / Codex) and registers `boomtick-mcp` into their respective configuration files.
@@ -97,17 +86,17 @@ Config path: `~/.cursor/mcp.json` or `.cursor/mcp.json`
 - **Always prefer Tier 1 MCP tools when connected.**
 - **`td` is the canonical CLI.** `td-cli` has been retired and will not be reintroduced. No backwards-compatibility shims, aliases, or symlinks are permitted. All agents and workflows must invoke `td`.
 - **Never modify generated artifacts directly.** Trace source files and rebuild.
-- **Run preflight checks (`td preflight`) before submitting PRs or finalizing changes.**
-- **One-step onboarding:** Run `./setup-agent.sh` to install dependencies, build the MCP server, register host configurations via `td mcp install --execute`, and pre-warm `.agent-context.json`.
+- **Run preflight checks (`python3 -m dev_tools.maintenance preflight`) before submitting PRs or finalizing changes.**
+- **One-step onboarding:** Run `./setup-agent.sh` to install dependencies, build the MCP server, register host configurations via `python3 -m dev_tools.maintenance install-mcp --execute`, and pre-warm `.agent-context.json`.
 - **S5 Container-Only Execution:** On the S5 home server, all CLI coding agents (`agy`, `muse`, `kiro-cli`, `pi`, `copilot`, etc.) and all repository coding, worktrees, builds, tests, `td`, MCP, and Agent Ledger CLI commands MUST run exclusively inside the Docker container `remote-terminal-1` (defined in `arii/remote-server` `docker-compose.yml` / `terminal/Dockerfile`) under `/srv/remote-server` and `/srv/repos/<name>`. Never code, create worktrees, or install dev toolchains/CLIs on the S5 host (`/home/ari`); SSH to S5 is transport only, and missing host tools are never a blocker. Explicit host exceptions: `momentum-ws` and `claude` remain untouched on the host; `sf-promises` is temporarily permitted on the host only until its Archil FUSE mount works inside `remote-terminal-1`.
 
 ---
 
 ## 4. Commands
 
-- `pnpm test` — root Vitest suite, ProofLoop tests, then the MCP and workflows package suites (the MCP tool `repo_test` runs install, lint and this)
+- `pnpm test` — root Vitest suite, ProofLoop tests, then the MCP and workflows package suites
 - `pnpm run test:python` — Python (pytest) suite
-- `td preflight` — pre-PR checks: doctor, type-check (MCP, workflows, root `tsc`), lint, overlap, merge simulation (no tests)
+- `python3 -m dev_tools.maintenance preflight` — pre-PR checks: doctor, type-check (MCP, workflows, root `tsc`), lint, overlap, merge simulation (no tests)
 - `pnpm run lint` — eslint, oxlint, package lint, Python lint/format and fallow
 - `pnpm run type-check` and `pnpm run type-check:ts` — TypeScript type checks
 
@@ -120,14 +109,14 @@ Config path: `~/.cursor/mcp.json` or `.cursor/mcp.json`
 - No new dependency without saying what it replaces or enables.
 - No placeholder code that returns fake success. Fail loudly or don't ship it.
 - Docs describe what exists. Verify every path, script and workflow you mention.
-- Before reporting done, run `td preflight` and paste the result. Also run `python3 .agents/scripts/audit-ai-slop.py`, which CI runs and preflight does not. Run focused functional checks when behavior changes. Since #1533, the TypeScript integration checks block and the root Vitest and ProofLoop suites report without blocking. CI and release still run Python suites; they are not a blanket local requirement.
+- Before reporting done, run `python3 -m dev_tools.maintenance preflight` and paste the result. Also run `python3 .agents/scripts/audit-ai-slop.py`, which CI runs and preflight does not. Run focused functional checks when behavior changes. Since #1533, the TypeScript integration checks block and the root Vitest and ProofLoop suites report without blocking. CI and release still run Python suites; they are not a blanket local requirement.
 
 ## 5. Code Map
 
 - `mcp` — MCP server source
 - `cli` — Python CLI source
 - `tokens-with-taste` — standalone Python 3.11+ LLM gateway and token/cost audit package
-- `workflows` — constrained LangGraph.js workflows behind the `run_workflow` tool
+- `workflows` — constrained LangGraph.js workflows behind the standalone workflow runner
 - `proofloop` — ProofLoop extension, harness and tests
 - `lib`, `scripts` — TypeScript review/impact-analysis code and helper scripts
 - `src` — review runner (`src/reviewers`)

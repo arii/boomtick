@@ -269,13 +269,9 @@ def tail_logs(session, tail=100):
 
 MANDATORY_TOOLING_PREAMBLE = """\
 [MANDATORY LOW-TOKEN PROTOCOL FOR CLI AGENTS]
-1. FIRST ACTION REQUIRED: call td init-and-rag (or td rag query) and
-repo read-agent-context BEFORE reading any raw source files.
-2. DO NOT run recursive grep or read more than 3 full files without
-first narrowing target symbols via td init-and-rag.
-3. BEFORE SUBMITTING: call td verify-scope and td audit-worktree.
-Submissions without a recorded td init-and-rag and td verify-scope
-call in session telemetry are rejected by the scope gate."""
+1. Read repository context with td read-repo-context before reading source files.
+2. Narrow target symbols with td search-context before broad searches.
+3. Run td check-issue in the managed worktree before submitting."""
 
 
 def build_system_prompt(worktree_path, brief):

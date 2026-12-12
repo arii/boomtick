@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-vi.mock("child_process", () => ({ execSync: vi.fn() }));
+vi.mock("child_process", () => ({ execFileSync: vi.fn() }));
 
 const savedNodeEnv = process.env.NODE_ENV;
 const savedCi = process.env.CI;
@@ -12,7 +12,7 @@ async function freshDynamic() {
   vi.resetModules();
   const mod = await import("./dynamic.js");
   const child = await import("child_process");
-  return { mod, mockExec: vi.mocked(child.execSync) };
+  return { mod, mockExec: vi.mocked(child.execFileSync) };
 }
 
 // Regression tests for issue #1222 item (4): dynamic config used to fail

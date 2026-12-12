@@ -4,7 +4,7 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 from click.testing import CliRunner
-from dev_tools.cli import cli
+from dev_tools.maintenance import maintenance
 from dev_tools.orchestrator import Orchestrator
 from dev_tools.utils import CLIError
 
@@ -130,7 +130,7 @@ def test_cli_detect_conflicts_all():
         ]
 
         # Invoke CLI command in JSON mode (default)
-        result = runner.invoke(cli, ["gh", "detect-conflicts", "--all"])
+        result = runner.invoke(maintenance, ["find-overlaps", "--all"])
 
         assert result.exit_code == 0
         data = json.loads(result.output)
@@ -152,7 +152,7 @@ def test_cli_detect_conflicts_specific_pr():
 
         mock_orch.handle_detect_conflicts.return_value = []
 
-        result = runner.invoke(cli, ["gh", "detect-conflicts", "--pr", "123"])
+        result = runner.invoke(maintenance, ["find-overlaps", "--pr", "123"])
 
         assert result.exit_code == 0
         data = json.loads(result.output)
@@ -165,7 +165,7 @@ def test_cli_detect_conflicts_specific_pr():
 def test_cli_detect_conflicts_mutually_exclusive():
     runner = CliRunner()
 
-    result = runner.invoke(cli, ["gh", "detect-conflicts", "--pr", "123", "--all"])
+    result = runner.invoke(maintenance, ["find-overlaps", "--pr", "123", "--all"])
 
     assert result.exit_code != 0
     assert "Provide either --pr or --all, not both" in result.output
@@ -182,7 +182,7 @@ def test_cli_detect_conflicts_no_args():
             {"prs": [1, 2], "files": ["shared.py"], "type": "file_overlap"}
         ]
 
-        result = runner.invoke(cli, ["gh", "detect-conflicts"])
+        result = runner.invoke(maintenance, ["find-overlaps"])
 
         assert result.exit_code == 0
         assert "Suggestion: Use 'td gh detect-conflicts --all'" in result.output

@@ -135,6 +135,72 @@ def _resolve_audit_script(worktree, *candidates, need_config=None, worktree_only
     return None
 
 
+def audit_code(worktree):
+    from dev_tools.services.ast_audit import ASTAuditor
+
+    changed = _changed_lines(worktree)
+    code_files = [
+        p
+        for p in changed.keys()
+        if p.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts"))
+    ]
+    auditor = ASTAuditor()
+    ast_violations = []
+    for rel in code_files:
+        full = os.path.join(worktree, rel)
+        if not os.path.isfile(full):
+            continue
+        try:
+            with open(full, encoding="utf-8", errors="ignore") as handle:
+                code = handle.read()
+            for finding in auditor.audit_file(rel, code) or []:
+                if not _is_changed_line(changed, rel, finding.get("line")):
+                    continue
+                ast_violations.append(
+                    {
+                        "file": rel,
+                        "rule": finding.get("rule"),
+                        "message": finding.get("message"),
+                        "line": finding.get("line"),
+                        "severity": finding.get("severity"),
+                    }
+                )
+        except OSError as exc:
+            raise RuntimeError(f"Cannot audit {rel}: {exc}") from exc
+    slop_findings = []
+    slop_script = _resolve_audit_script(
+        worktree,
+        os.path.join(".agents", "scripts", "audit-ai-slop.py"),
+        need_config=os.path.join(".agents", "audit.config.yaml"),
+        worktree_only=True,
+    )
+    if slop_script:
+        slop_findings = _slop_findings(worktree, slop_script, changed)
+    suppressions_added = []
+    suppression_script = _resolve_audit_script(
+        worktree, os.path.join("scripts", "check-suppression-inventory.mjs")
+    )
+    if suppression_script:
+        res = run_command(
+            ["node", suppression_script],
+            check=False,
+            cwd=worktree,
+            log_on_error=False,
+        )
+        output = (res.stdout or "") + (res.stderr or "")
+        for line in output.splitlines():
+            if "added" in line.lower() and "suppression" in line.lower():
+                suppressions_added.append(line.strip())
+    passed = (not ast_violations) and (not slop_findings)
+    data = {
+        "passed": passed,
+        "slop_findings": slop_findings,
+        "suppressions_added": suppressions_added,
+        "ast_violations": ast_violations,
+    }
+    return data
+
+
 @cli.command(name="audit-code")
 @click.option(
     "--worktree", "worktree", required=True, help="Path to the worktree to audit"
@@ -147,69 +213,11 @@ def audit_code_gate(ctx, worktree):
     Emits {"passed", "slop_findings", "suppressions_added",
     "ast_violations"}.
     """
-    from dev_tools.services.ast_audit import ASTAuditor
-
     try:
-        changed = _changed_lines(worktree)
-        code_files = [
-            p
-            for p in changed.keys()
-            if p.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts"))
-        ]
-        auditor = ASTAuditor()
-        ast_violations = []
-        for rel in code_files:
-            full = os.path.join(worktree, rel)
-            if not os.path.isfile(full):
-                continue
-            try:
-                with open(full, encoding="utf-8", errors="ignore") as handle:
-                    code = handle.read()
-                for finding in auditor.audit_file(rel, code) or []:
-                    if not _is_changed_line(changed, rel, finding.get("line")):
-                        continue
-                    ast_violations.append(
-                        {
-                            "file": rel,
-                            "rule": finding.get("rule"),
-                            "message": finding.get("message"),
-                            "line": finding.get("line"),
-                            "severity": finding.get("severity"),
-                        }
-                    )
-            except Exception:
-                continue
-        slop_findings = []
-        slop_script = _resolve_audit_script(
-            worktree,
-            os.path.join(".agents", "scripts", "audit-ai-slop.py"),
-            need_config=os.path.join(".agents", "audit.config.yaml"),
-            worktree_only=True,
-        )
-        if slop_script:
-            slop_findings = _slop_findings(worktree, slop_script, changed)
-        suppressions_added = []
-        suppression_script = _resolve_audit_script(
-            worktree, os.path.join("scripts", "check-suppression-inventory.mjs")
-        )
-        if suppression_script:
-            res = run_command(
-                ["node", suppression_script],
-                check=False,
-                cwd=worktree,
-                log_on_error=False,
-            )
-            output = (res.stdout or "") + (res.stderr or "")
-            for line in output.splitlines():
-                if "added" in line.lower() and "suppression" in line.lower():
-                    suppressions_added.append(line.strip())
-        passed = (not ast_violations) and (not slop_findings)
-        data = {
-            "passed": passed,
-            "slop_findings": slop_findings,
-            "suppressions_added": suppressions_added,
-            "ast_violations": ast_violations,
-        }
+        data = audit_code(worktree)
+        passed = data["passed"]
+        ast_violations = data["ast_violations"]
+        slop_findings = data["slop_findings"]
         if not ctx.obj["JSON"]:
             if passed:
                 click.echo("✅ audit passed")

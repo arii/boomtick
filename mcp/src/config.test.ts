@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { execSync } from "child_process";
+import { execFileSync, execSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import os from "os";
 
 vi.mock("child_process", () => ({
+  execFileSync: vi.fn(),
   execSync: vi.fn(),
 }));
 
@@ -73,8 +74,8 @@ describe("config", () => {
   beforeEach(() => {
     vi.resetModules();
     process.env = { ...originalEnv };
-    vi.mocked(execSync).mockReset();
-    vi.mocked(execSync).mockReturnValue("{}");
+    vi.mocked(execFileSync).mockReset();
+    vi.mocked(execFileSync).mockReturnValue("{}");
     readPerRepoGithubRepoMock.mockReset();
   });
 
@@ -85,13 +86,13 @@ describe("config", () => {
   describe("initializeConfig", () => {
     it("should load dynamic config from td config view using active cwd", async () => {
       const mockConfig = { github_repo: "owner/repo", base_branch: "origin/main", vite_base_path: "/app/" };
-      vi.mocked(execSync).mockReturnValue(JSON.stringify(mockConfig));
+      vi.mocked(execFileSync).mockReturnValue(JSON.stringify(mockConfig));
 
       const { initializeConfig } = await import("./config.js");
       const { findRepoRoot } = await import("./config/repo.js");
       const result = initializeConfig();
 
-      expect(execSync).toHaveBeenCalledWith("td config view", expect.objectContaining({
+      expect(execFileSync).toHaveBeenCalledWith("python3", ["-m", "dev_tools.maintenance", "config"], expect.objectContaining({
         cwd: findRepoRoot()
       }));
       expect(result).toEqual(mockConfig);
@@ -99,19 +100,19 @@ describe("config", () => {
 
     it("should return cached dynamic config on subsequent calls", async () => {
       const mockConfig = { github_repo: "owner/repo" };
-      vi.mocked(execSync).mockReturnValue(JSON.stringify(mockConfig));
+      vi.mocked(execFileSync).mockReturnValue(JSON.stringify(mockConfig));
 
       const { initializeConfig } = await import("./config.js");
       const result1 = initializeConfig();
       const result2 = initializeConfig();
 
       expect(result1).toBe(result2);
-      expect(execSync).toHaveBeenCalledTimes(1);
+      expect(execFileSync).toHaveBeenCalledTimes(1);
     });
 
-    it("should throw critical error when execSync fails in development or CI", async () => {
+    it("should throw critical error when execFileSync fails in development or CI", async () => {
       process.env.NODE_ENV = "development";
-      vi.mocked(execSync).mockImplementation(() => {
+      vi.mocked(execFileSync).mockImplementation(() => {
         throw new Error("Command failed");
       });
 
@@ -119,12 +120,12 @@ describe("config", () => {
       expect(() => initializeConfig()).toThrow(/CRITICAL: Failed to load dynamic config/);
     });
 
-    it("should log warning and set empty config when execSync fails in production", async () => {
+    it("should log warning and set empty config when execFileSync fails in production", async () => {
       process.env.NODE_ENV = "production";
       process.env.CI = "false";
       const consoleWarnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-      vi.mocked(execSync).mockImplementation(() => {
+      vi.mocked(execFileSync).mockImplementation(() => {
         throw new Error("Command failed");
       });
 
@@ -159,7 +160,7 @@ describe("config", () => {
       process.env.GITHUB_REPOSITORY = "env-owner/env-repo";
 
       const mockConfig = { github_repo: "workspace-owner/workspace-repo" };
-      vi.mocked(execSync).mockReturnValue(JSON.stringify(mockConfig));
+      vi.mocked(execFileSync).mockReturnValue(JSON.stringify(mockConfig));
 
       const { config, initializeConfig } = await import("./config.js");
       initializeConfig();
@@ -177,7 +178,7 @@ describe("config", () => {
       readPerRepoGithubRepoMock.mockReturnValue("arii/remote-server");
 
       const mockConfig = { github_repo: "workspace-owner/workspace-repo" };
-      vi.mocked(execSync).mockReturnValue(JSON.stringify(mockConfig));
+      vi.mocked(execFileSync).mockReturnValue(JSON.stringify(mockConfig));
 
       const { config, initializeConfig } = await import("./config.js");
       initializeConfig();
@@ -200,7 +201,7 @@ describe("config", () => {
       delete process.env.GITHUB_REPO;
       delete process.env.GITHUB_REPOSITORY;
       delete process.env.GH_REPO;
-      vi.mocked(execSync).mockImplementation(() => {
+      vi.mocked(execFileSync).mockImplementation(() => {
         throw new Error("td failed");
       });
 

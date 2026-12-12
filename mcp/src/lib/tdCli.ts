@@ -65,7 +65,7 @@ function extractJsonPayload(text: string): TDCliResponse | null {
 
 // Subcommands that legitimately build indexes and run for minutes; the
 // generic shell timeout kills them mid-flight.
-const LONG_RUNNING_SUBCOMMANDS = new Set(["init", "audit-code", "audit-impact", "rag"]);
+const LONG_RUNNING_SUBCOMMANDS = new Set(["start-issue", "search-context", "check-issue", "review-issue", "diff-ux"]);
 const DEFAULT_TD_TIMEOUT_MS = 60_000;
 const LONG_TD_TIMEOUT_MS = 600_000;
 
@@ -77,7 +77,7 @@ export interface TDCliOptions {
 export async function runTDCli(args: string[], actionName?: string, options: TDCliOptions = {}): Promise<TDCliResponse> {
   const timeoutMs =
     options.timeoutMs ??
-    (LONG_RUNNING_SUBCOMMANDS.has(args[0] ?? "") ? LONG_TD_TIMEOUT_MS : DEFAULT_TD_TIMEOUT_MS);
+    (LONG_RUNNING_SUBCOMMANDS.has(args.find((arg) => !arg.startsWith("-")) ?? "") ? LONG_TD_TIMEOUT_MS : DEFAULT_TD_TIMEOUT_MS);
   const result = await runCommand("td", args, { timeout: timeoutMs });
   const stdout = result.stdout.trim();
   const output = extractJsonPayload(stdout);

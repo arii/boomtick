@@ -7,13 +7,11 @@ Fixed LangGraph workflows exposed by the MCP `run_workflow` tool. The
 |---|---|
 | `echo` | Echoes the message without inference. |
 | `structured_extract` | Makes one cost-capped TwT `route:coding` completion (a single upstream choice), validates the forced tool output, and returns a summary and up to five tags. |
-| `verify_and_review` | Runs `td audit-code`, `td verify-scope`, optional `td ux diff`, and the same capped exact-patch review used by `td ai review`. |
-| `issue_brief` | Reads a GitHub issue and selects context with `td rag query`, resolves snippets from the exact commit, and extracts a scoped checklist. |
+| `verify_and_review` | Runs `td check-issue`, optional `td diff-ux`, and the same capped exact-patch review used by `python3 -m dev_tools.maintenance review-pr`. |
+| `issue_brief` | Reads a GitHub issue and selects context with `td search-context`, resolves snippets from the exact commit, and extracts a scoped checklist. |
 | `triage_to_issue` | Extracts a draft, checks GitHub for duplicate titles or evidence markers, and returns a payload without filing anything. |
 
-Pass the factory workflow ID and its argument object as `parameters` to
-`run_workflow`, or pipe the same JSON object into `td run-workflow`. All
-three require `head` (full commit SHA), `sessionId`, and `maxCostUsd`.
+Internal factory workflows take an argument object. All three require `head` (full commit SHA), `sessionId`, and `maxCostUsd`.
 Use `BOOMTICK_REPO_PATH` to configure the checkout. To select a linked
 worktree of that repository, pass its absolute `worktree` path. Git HEAD
 must be clean; receipt generation checks it before and after the workflow.
@@ -23,17 +21,16 @@ spec must be committed at that head. If supplied, `ux` takes `baseUrl`,
 `headUrl` and `routes`. Serve the two builds on loopback with an
 `X-BoomTick-Revision` response header identifying their commits.
 For `issue_brief`, pass `repo` (matching the checkout's GitHub origin)
-and `issue` (a number), and provision a local index with `td rag index`.
+and `issue` (a number), and provision a local index with `python3 -m dev_tools.maintenance index-context`.
 For `triage_to_issue`, pass `repo` and sanitized evidence as `text`.
 Duplicate checks are exact normalized title or evidence marker checks
 against GitHub's search index, not semantic matching.
 
-For MCP, pass `{"workflow":"structured_extract","text":"…","sessionId":"my-session","maxCostUsd":0.01}`.
 The CLI uses the same workflow via the installed `boomtick-mcp` executable:
 
 ```sh
 printf '%s\n' 'TwT routes capped model calls and retains auditable receipts.' |
-  td ai extract --session-id "extract-$(uuidgen)" --max-cost-usd 0.01
+  python3 -m dev_tools.maintenance extract-structured --session-id "extract-$(uuidgen)" --max-cost-usd 0.01
 ```
 
 Set `TWT_UDS` to the production socket when available (on S5,
@@ -51,7 +48,7 @@ bypass, retry, or schema repair in the workflow.
 To review a real GitHub PR without posting or approving it:
 
 ```sh
-td ai review 123 --repo owner/repo --session-id "review-$(uuidgen)" --max-cost-usd 0.01
+python3 -m dev_tools.maintenance review-pr 123 --repo owner/repo --session-id "review-$(uuidgen)" --max-cost-usd 0.01
 ```
 
 The CLI fetches the full GitHub patch. Before quoting with a TwT gateway advertising

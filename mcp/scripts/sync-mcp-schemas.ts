@@ -1,8 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-const homeDir = process.env.HOME || process.env.USERPROFILE || '';
-const globalTargetDir = homeDir ? path.join(homeDir, '.gemini', 'antigravity-cli', 'mcp', 'boomtick-mcp') : null;
 const projectTargetDir = path.join(process.cwd(), '.mcp', 'schemas');
 
 function isWritable(dir: string): boolean {
@@ -30,7 +28,7 @@ async function syncSchemas() {
 
   let mcpToolsModule;
   try {
-    mcpToolsModule = await import('../src/mcp/definitions.js');
+    mcpToolsModule = await import('../src/mcp/flat-tools.js');
   } catch (err: unknown) {
     const error = err as { code?: string; message?: string };
     if (error.code === 'ERR_MODULE_NOT_FOUND' || error.message?.includes('Cannot find package')) {
@@ -41,10 +39,9 @@ async function syncSchemas() {
     throw err;
   }
 
-  const mcpTools = mcpToolsModule.MCP_TOOLS as ToolDefinition[];
+  const mcpTools = mcpToolsModule.flatToolDefinitions as ToolDefinition[];
 
   const targets = [projectTargetDir];
-  if (globalTargetDir) targets.push(globalTargetDir);
 
   const validTargets: string[] = [];
 

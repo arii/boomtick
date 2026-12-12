@@ -1,5 +1,5 @@
 # pylint: disable=missing-docstring,line-too-long
-"""Tests for td validate-issue / verify-scope / audit-code gates (no network)."""
+"""Tests for deterministic spec, scope and audit gates."""
 
 import json
 import subprocess
@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 from dev_tools.cli import cli
-from dev_tools.commands.gates_spec import _spec_backtick_paths
+from dev_tools.commands.gates_audit import audit_code
+from dev_tools.commands.gates_spec import _spec_backtick_paths, verify_worktree_scope
+from dev_tools.maintenance import maintenance
 
 VALID_SPEC = """# Fix the widget
 
@@ -65,11 +67,8 @@ def test_1359_allowed_file_body_constraints_do_not_forbid_whole_file(tmp_path):
     forbidden = _spec_backtick_paths(body, "forbidden files", "forbidden")
     assert "deep-agent/deep_chat.py" in forbidden
     assert "src/admin.py" in forbidden
-    result = CliRunner().invoke(
-        cli, ["verify-scope", "--spec-file", str(path), "--worktree", str(root)]
-    )
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["passed"]
+    result = verify_worktree_scope(str(path), str(root), False, None)
+    assert result["passed"] is True
 
 
 def test_forbidden_paths_without_explicit_allowlist_still_apply():
@@ -103,15 +102,14 @@ def test_explicit_allowed_path_wins_over_exception_basename(tmp_path, heading):
     body = body.replace("### Allowed Files", "### " + heading)
     path = tmp_path / "issue-1359.md"
     path.write_text(body)
-    args = ["verify-scope", "--spec-file", str(path), "--worktree", str(root)]
-    result = CliRunner().invoke(cli, args)
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["violations"] == []
+    result = verify_worktree_scope(str(path), str(root), False, None)
+    assert result["passed"] is True
+    assert result["violations"] == []
 
     (root / "other" / "deep_chat.py").write_text("after\n")
-    result = CliRunner().invoke(cli, args)
-    assert result.exit_code == 1, result.output
-    assert json.loads(result.output)["violations"] == ["other/deep_chat.py"]
+    result = verify_worktree_scope(str(path), str(root), False, None)
+    assert result["passed"] is False
+    assert result["violations"] == ["other/deep_chat.py"]
 
 
 @pytest.mark.parametrize("allowed", ["deep_chat.py", "deep-agent/deep_chat.py"])
@@ -132,13 +130,12 @@ def test_allowed_path_does_not_remove_forbidden_suffix_for_other_paths(
         VALID_SPEC.replace("src/widget.py", allowed).replace("src/admin.py", allowed)
     )
     (root / allowed).write_text("after\n")
-    args = ["verify-scope", "--spec-file", str(spec), "--worktree", str(root)]
-    result = CliRunner().invoke(cli, args)
-    assert result.exit_code == 0, result.output
+    result = verify_worktree_scope(str(spec), str(root), False, None)
+    assert result["passed"] is True
     (root / other).write_text("after\n")
-    result = CliRunner().invoke(cli, args)
-    assert result.exit_code == 1, result.output
-    assert json.loads(result.output)["violations"] == [other]
+    result = verify_worktree_scope(str(spec), str(root), False, None)
+    assert result["passed"] is False
+    assert result["violations"] == [other]
 
 
 def test_forbidden_extraction_preserves_paths_for_per_file_precedence():
@@ -180,7 +177,7 @@ def _spec_file(tmp_path):
     return str(path)
 
 
-def test_validate_issue_valid(tmp_path):
+def test_validate_issue_valid(tmp_path, monkeypatch):
     root = tmp_path / "co"
     (root / "src").mkdir(parents=True)
     (root / "src" / "widget.py").write_text("ok\n")
@@ -191,9 +188,8 @@ def test_validate_issue_valid(tmp_path):
     (root / "tests" / "test_widget.py").write_text("ok\n")
     spec = tmp_path / "spec.md"
     spec.write_text(VALID_SPEC)
-    result = CliRunner().invoke(
-        cli, ["validate-issue", "--file", str(spec), "--repo-root", str(root), "--json"]
-    )
+    monkeypatch.chdir(root)
+    result = CliRunner().invoke(cli, ["validate-spec", str(spec)])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert data["valid"] is True
@@ -205,12 +201,13 @@ def test_validate_issue_valid(tmp_path):
     assert data["acceptance_criteria"] == ["Widget refreshes on mount"]
 
 
-def test_validate_issue_invalid(tmp_path):
+def test_validate_issue_invalid(tmp_path, monkeypatch):
     spec = tmp_path / "bad.md"
     spec.write_text(BARE_SPEC)
+    monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(
         cli,
-        ["validate-issue", "--file", str(spec), "--repo-root", str(tmp_path), "--json"],
+        ["validate-spec", str(spec)],
     )
     assert result.exit_code == 1, result.output
     data = json.loads(result.output)
@@ -219,7 +216,7 @@ def test_validate_issue_invalid(tmp_path):
     assert any("TODO" in e for e in data["errors"])
 
 
-def test_validate_issue_mixed_case_and_dirs(tmp_path):
+def test_validate_issue_mixed_case_and_dirs(tmp_path, monkeypatch):
     root = tmp_path / "co"
     (root / "src").mkdir(parents=True)
     (root / "src" / "Widget.py").write_text("ok\n")
@@ -233,9 +230,8 @@ def test_validate_issue_mixed_case_and_dirs(tmp_path):
         "test -f src/Widget.py\n"
         "```\n"
     )
-    result = CliRunner().invoke(
-        cli, ["validate-issue", "--file", str(spec), "--repo-root", str(root), "--json"]
-    )
+    monkeypatch.chdir(root)
+    result = CliRunner().invoke(cli, ["validate-spec", str(spec)])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["valid"] is True
 
@@ -244,35 +240,15 @@ def test_verify_scope_pass_and_violation(tmp_path):
     root = _worktree(tmp_path)
     with open(root / "src" / "widget.py", "a", encoding="utf-8") as handle:
         handle.write("change\n")
-    result = CliRunner().invoke(
-        cli,
-        [
-            "verify-scope",
-            "--spec-file",
-            _spec_file(tmp_path),
-            "--worktree",
-            str(root),
-            "--json",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["violations"] == []
+    result = verify_worktree_scope(_spec_file(tmp_path), str(root), False, None)
+    assert result["passed"] is True
+    assert result["violations"] == []
 
     with open(root / "src" / "admin.py", "a", encoding="utf-8") as handle:
         handle.write("bad\n")
-    result = CliRunner().invoke(
-        cli,
-        [
-            "verify-scope",
-            "--spec-file",
-            _spec_file(tmp_path),
-            "--worktree",
-            str(root),
-            "--json",
-        ],
-    )
-    assert result.exit_code == 1, result.output
-    data = json.loads(result.output)
+    result = verify_worktree_scope(_spec_file(tmp_path), str(root), False, None)
+    assert result["passed"] is False
+    data = result
     assert data["violations"] == ["src/admin.py"]
 
 
@@ -285,12 +261,9 @@ def test_scope_includes_untracked_files_and_honors_explicit_paths(tmp_path):
     (root / "notes.md").write_text("unexpected\n")
     spec = tmp_path / "scope.md"
     spec.write_text("### Allowed Files\n- `vite.config.ts`\n- `src/features/`\n")
-    result = CliRunner().invoke(
-        cli,
-        ["verify-scope", "--spec-file", str(spec), "--worktree", str(root), "--json"],
-    )
-    assert result.exit_code == 1, result.output
-    data = json.loads(result.output)
+    result = verify_worktree_scope(str(spec), str(root), False, None)
+    assert result["passed"] is False
+    data = result
     assert data["modified_files"] == [
         "notes.md",
         "src/features/new.tsx",
@@ -303,20 +276,9 @@ def test_verify_scope_auto_revert(tmp_path):
     root = _worktree(tmp_path)
     with open(root / "src" / "admin.py", "a", encoding="utf-8") as handle:
         handle.write("bad\n")
-    result = CliRunner().invoke(
-        cli,
-        [
-            "verify-scope",
-            "--spec-file",
-            _spec_file(tmp_path),
-            "--worktree",
-            str(root),
-            "--auto-revert",
-            "--json",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
+    result = verify_worktree_scope(_spec_file(tmp_path), str(root), True, None)
+    assert result["passed"] is True
+    data = result
     assert data["violations"] == []
     assert data["reverted"] == ["src/admin.py"]
     assert "bad" not in (root / "src" / "admin.py").read_text()
@@ -353,9 +315,11 @@ def test_audit_worktree_on_non_main_default_branch(tmp_path):
     with open(root / "src" / "widget.tsx", "a", encoding="utf-8") as handle:
         handle.write("export const v = 2;\n")
     runner = CliRunner()
-    result = runner.invoke(cli, ["audit-code", "--worktree", str(root), "--json"])
-    assert result.exit_code == 0, result.output
-    result = runner.invoke(cli, ["audit-impact", "--worktree", str(root), "--json"])
+    result = audit_code(str(root))
+    assert result["passed"] is True
+    result = runner.invoke(
+        maintenance, ["audit-impact", "--worktree", str(root), "--json"]
+    )
     assert result.exit_code == 0, result.output
     assert "src/app.tsx" in json.loads(result.output)["impacted_files"]
 
@@ -365,7 +329,9 @@ def test_audit_impact_clean_reports_blast_radius(tmp_path):
     with open(root / "src" / "widget.tsx", "a", encoding="utf-8") as handle:
         handle.write("export const v = 2;\n")
     runner = CliRunner()
-    result = runner.invoke(cli, ["audit-impact", "--worktree", str(root), "--json"])
+    result = runner.invoke(
+        maintenance, ["audit-impact", "--worktree", str(root), "--json"]
+    )
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert data["violations"] == []
@@ -408,7 +374,9 @@ def test_audit_impact_skips_heavy_dirs(tmp_path):
     with open(root / "src" / "widget.tsx", "a", encoding="utf-8") as handle:
         handle.write("export const v = 2;\n")
     runner = CliRunner()
-    result = runner.invoke(cli, ["audit-impact", "--worktree", str(root), "--json"])
+    result = runner.invoke(
+        maintenance, ["audit-impact", "--worktree", str(root), "--json"]
+    )
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert ".venv/lib/heavy.py" not in data["impacted_files"]
@@ -421,14 +389,16 @@ def test_audit_impact_violation_fails(tmp_path):
     with open(root / "src" / "widget.tsx", "a", encoding="utf-8") as handle:
         handle.write("// @ts-ignore\n")
     runner = CliRunner()
-    result = runner.invoke(cli, ["audit-impact", "--worktree", str(root), "--json"])
+    result = runner.invoke(
+        maintenance, ["audit-impact", "--worktree", str(root), "--json"]
+    )
     assert result.exit_code == 1, result.output
     data = json.loads(result.output)
     assert data["violations"]
     assert data["violations"][0]["file"] == "src/widget.tsx"
 
 
-def test_validate_issue_nested_allowed_path(tmp_path):
+def test_validate_issue_nested_allowed_path(tmp_path, monkeypatch):
     # #1168: a nested allowed file validates on its own existence —
     # the parent-dir prefix the dir regex also matches must not fail
     # the spec when the directory exists.
@@ -449,16 +419,15 @@ def test_validate_issue_nested_allowed_path(tmp_path):
         "pnpm vitest run picker\n"
         "```\n"
     )
-    result = CliRunner().invoke(
-        cli, ["validate-issue", "--file", str(spec), "--repo-root", str(root), "--json"]
-    )
+    monkeypatch.chdir(root)
+    result = CliRunner().invoke(cli, ["validate-spec", str(spec)])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert data["valid"] is True, data["errors"]
     assert data["errors"] == []
 
 
-def test_validate_issue_missing_file_errors(tmp_path):
+def test_validate_issue_missing_file_errors(tmp_path, monkeypatch):
     # #1168 follow-through: with the dead tail restored, a genuinely
     # missing file (no CREATE marker) fails with the named error.
     root = tmp_path / "co"
@@ -477,9 +446,8 @@ def test_validate_issue_missing_file_errors(tmp_path):
         "pytest tests/test_widget.py\n"
         "```\n"
     )
-    result = CliRunner().invoke(
-        cli, ["validate-issue", "--file", str(spec), "--repo-root", str(root), "--json"]
-    )
+    monkeypatch.chdir(root)
+    result = CliRunner().invoke(cli, ["validate-spec", str(spec)])
     assert result.exit_code == 1, result.output
     data = json.loads(result.output)
     assert data["valid"] is False
@@ -488,7 +456,7 @@ def test_validate_issue_missing_file_errors(tmp_path):
     ), data["errors"]
 
 
-def test_validate_issue_command_mention_still_requires_existence(tmp_path):
+def test_validate_issue_command_mention_still_requires_existence(tmp_path, monkeypatch):
     # #1182: an Allowed Scope path named in a verification command
     # (e.g. pytest tests/test_new_module.py) must still fail the
     # checkout-existence check unless marked (CREATE).
@@ -508,9 +476,8 @@ def test_validate_issue_command_mention_still_requires_existence(tmp_path):
         "pytest tests/test_new_module.py\n"
         "```\n"
     )
-    result = CliRunner().invoke(
-        cli, ["validate-issue", "--file", str(spec), "--repo-root", str(root), "--json"]
-    )
+    monkeypatch.chdir(root)
+    result = CliRunner().invoke(cli, ["validate-spec", str(spec)])
     assert result.exit_code == 1, result.output
     data = json.loads(result.output)
     assert data["valid"] is False
@@ -520,7 +487,7 @@ def test_validate_issue_command_mention_still_requires_existence(tmp_path):
     ), data["errors"]
 
 
-def test_validate_issue_mixed_case_create_marker(tmp_path):
+def test_validate_issue_mixed_case_create_marker(tmp_path, monkeypatch):
     # The CREATE escape must compare case-insensitively: a new
     # mixed-case file marked (CREATE) on its own line validates.
     root = tmp_path / "co"
@@ -542,9 +509,8 @@ def test_validate_issue_mixed_case_create_marker(tmp_path):
         "pytest tests/test_new_widget.py\n"
         "```\n"
     )
-    result = CliRunner().invoke(
-        cli, ["validate-issue", "--file", str(spec), "--repo-root", str(root), "--json"]
-    )
+    monkeypatch.chdir(root)
+    result = CliRunner().invoke(cli, ["validate-spec", str(spec)])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["valid"] is True
 
@@ -559,12 +525,11 @@ def test_audit_code_skips_slang_without_config(tmp_path):
     root = _worktree(tmp_path)
     with open(root / "src" / "widget.py", "a", encoding="utf-8") as handle:
         handle.write("change\n")
-    result = CliRunner().invoke(cli, ["audit-code", "--worktree", str(root), "--json"])
-    assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
+    result = audit_code(str(root))
+    assert result["passed"] is True
+    data = result
     assert data["slop_findings"] == []
     assert set(data) == {
-        "status",
         "passed",
         "slop_findings",
         "suppressions_added",
@@ -587,18 +552,16 @@ def test_audit_reports_only_new_ast_and_slop_findings(tmp_path):
     _git(root, "add", ".agents", "src/widget.tsx")
     _git(root, "commit", "-qm", "existing findings")
     _git(root, "fetch", "-q", "origin")
-    args = ["audit-code", "--worktree", str(root), "--json"]
     source.write_text("\n" + original)
-    result = CliRunner().invoke(cli, args)
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["passed"] is True
+    result = audit_code(str(root))
+    assert result["passed"] is True
 
     (root / "src/new.tsx").write_text(
         '// actually new\nexport const New = () => <img className="new" />;\n'
     )
-    result = CliRunner().invoke(cli, args)
-    assert result.exit_code == 1, result.output
-    data = json.loads(result.output)
+    result = audit_code(str(root))
+    assert result["passed"] is False
+    data = result
     assert data["passed"] is False
     assert [(f["file"], f["line"]) for f in data["slop_findings"]] == [
         ("src/new.tsx", 1)
@@ -627,7 +590,7 @@ def test_scope_path_extraction_ignores_explanatory_identifiers():
     ]
 
 
-def _verify_issue_scope(tmp_path, changed, issue_args):
+def _verify_issue_scope(tmp_path, changed, issue):
     root = _worktree(tmp_path)
     for rel in changed:
         target = root / rel
@@ -636,38 +599,28 @@ def _verify_issue_scope(tmp_path, changed, issue_args):
         _git(root, "add", "-f", rel)
     path = tmp_path / "spec.md"
     path.write_text(VALID_SPEC)
-    return CliRunner().invoke(
-        cli,
-        ["verify-scope", "--spec-file", str(path), "--worktree", str(root)]
-        + issue_args,
-    )
+    return verify_worktree_scope(str(path), str(root), False, issue)
 
 
 def test_verify_scope_issue_allows_current_issue_spec(tmp_path):
-    result = _verify_issue_scope(
-        tmp_path, ["docs/specs/issue-1551.md"], ["--issue", "1551"]
-    )
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["passed"]
+    result = _verify_issue_scope(tmp_path, ["docs/specs/issue-1551.md"], 1551)
+    assert result["passed"] is True
 
 
 @pytest.mark.parametrize(
-    "changed,issue_args",
+    "changed,issue",
     [
-        (["docs/specs/issue-1551.md"], []),
-        (["docs/specs/issue-1552.md"], ["--issue", "1551"]),
-        (["docs/specs/issue-1551.md", "tools/other.py"], ["--issue", "1551"]),
-        (["docs/specs/issue-1551/extra.md"], ["--issue", "1551"]),
-        (["docs/specs/ISSUE-1551.md"], ["--issue", "1551"]),
-        (["docs/specs/issue-1551.md"], ["--issue", "1551x"]),
-        (["docs/specs/issue-1551.md"], ["--issue", "0"]),
-        (["docs/specs/issue-1551.md"], ["--issue", "-1"]),
-        (["docs/specs/issue-1551.md"], ["--issue", ""]),
+        (["docs/specs/issue-1551.md"], None),
+        (["docs/specs/issue-1552.md"], 1551),
+        (["docs/specs/issue-1551.md", "tools/other.py"], 1551),
+        (["docs/specs/issue-1551/extra.md"], 1551),
+        (["docs/specs/ISSUE-1551.md"], 1551),
     ],
 )
-def test_verify_scope_issue_still_rejects_others(tmp_path, changed, issue_args):
-    result = _verify_issue_scope(tmp_path, changed, issue_args)
-    assert result.exit_code != 0, result.output
+def test_verify_scope_issue_still_rejects_others(tmp_path, changed, issue):
+    result = _verify_issue_scope(tmp_path, changed, issue)
+    assert result["passed"] is False
+    assert result["violations"]
 
 
 @pytest.mark.parametrize(
@@ -716,7 +669,7 @@ python3 -c 'from backend.shared import ledger, pricing; assert pricing.rate_for(
 """
 
 
-def test_validate_issue_accepts_raw_agent_ledger_intake(tmp_path):
+def test_validate_issue_accepts_raw_agent_ledger_intake(tmp_path, monkeypatch):
     (tmp_path / "backend" / "shared").mkdir(parents=True)
     (tmp_path / "backend" / "shared" / "ledger.py").write_text("# ledger\n")
     (tmp_path / "backend" / "shared" / "pricing.py").write_text("# pricing\n")
@@ -725,16 +678,12 @@ def test_validate_issue_accepts_raw_agent_ledger_intake(tmp_path):
     spec_file = tmp_path / "issue-1960.md"
     spec_file.write_text(AGENT_LEDGER_1960_BODY, encoding="utf-8")
 
-    runner = CliRunner()
-    result = runner.invoke(
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(
         cli,
         [
-            "validate-issue",
-            "--file",
+            "validate-spec",
             str(spec_file),
-            "--repo-root",
-            str(tmp_path),
-            "--json",
         ],
     )
     assert result.exit_code == 0, result.output
@@ -755,7 +704,7 @@ def test_validate_issue_accepts_raw_agent_ledger_intake(tmp_path):
     assert any("pricing.rate_for" in cmd for cmd in data["verification_commands"])
 
 
-def test_validate_issue_rejects_incomplete_agent_ledger_intake(tmp_path):
+def test_validate_issue_rejects_incomplete_agent_ledger_intake(tmp_path, monkeypatch):
     (tmp_path / "backend" / "shared").mkdir(parents=True)
     (tmp_path / "backend" / "shared" / "ledger.py").write_text("# ledger\n")
     spec_file = tmp_path / "incomplete.md"
@@ -764,16 +713,12 @@ def test_validate_issue_rejects_incomplete_agent_ledger_intake(tmp_path):
         encoding="utf-8",
     )
 
-    runner = CliRunner()
-    result = runner.invoke(
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(
         cli,
         [
-            "validate-issue",
-            "--file",
+            "validate-spec",
             str(spec_file),
-            "--repo-root",
-            str(tmp_path),
-            "--json",
         ],
     )
     assert result.exit_code != 0

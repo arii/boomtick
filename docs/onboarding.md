@@ -17,7 +17,7 @@ Use this checklist to ensure all prerequisites and configuration steps are compl
 - [ ] **Integrate GitHub Composite Actions**: Reference Boomtick composite actions (such as `setup-workspace`, `chatops`, `ai-review`, and `impact-analysis`) in your `.github/workflows/`.
 - [ ] **Verify Local Setup & Schemas**: Test CLI commands or MCP tools locally and run schema contract synchronization (`pnpm run verify:schemas` if developing locally).
 - [ ] **Install Git Hooks**: Run `bash scripts/setup-hooks.sh` so the tracked `post-merge` (dependency refresh) and `pre-push` (fast schema/runtime gates) hooks are active. Re-run after a fresh clone — Git does not track `.git/hooks`. Bypass the push gate once with `SKIP_HOOKS=1 git push` if needed.
-- [ ] **Generated Schemas (no action needed)**: `cli/dev_tools/cli-schema.json` and `cli-commands-schema.json` are gitignored and auto-regenerated — by the git hooks when missing, by `td schema --generate`, by `td context-warm`, and by `pnpm verify:schemas`. Readers tolerate their absence, so a fresh clone works before the first generation.
+- [ ] **Generated Schemas (no action needed)**: `cli/dev_tools/cli-schema.json` and `cli-commands-schema.json` are gitignored and auto-regenerated — by the git hooks when missing, by `td schema --generate`, by `python3 -m dev_tools.maintenance warm-context`, and by `pnpm verify:schemas`. Readers tolerate their absence, so a fresh clone works before the first generation.
 
 ---
 
@@ -243,9 +243,9 @@ This triggers `scripts/verify-schemas.mjs`, which generates CLI schemas from Pyt
 You can automatically detect installed agent hosts (Antigravity CLI, Claude Code, Cursor, VS Code) and register `boomtick-mcp` using `td`:
 
 ```bash
-td mcp install --execute
+python3 -m dev_tools.maintenance install-mcp --execute
 # or
-td mcp setup --execute
+python3 -m dev_tools.maintenance install-mcp --execute
 ```
 
 Alternatively, manually configure your MCP client configuration (e.g. `~/.claude.json` or `.cursor/mcp.json`):
@@ -298,4 +298,4 @@ This onboarding and integration guide applies to all downstream consumer reposit
 1. `docs/onboarding.md` is updated to remove submodule instructions.
 2. `docs/onboarding.md` includes instructions for PyPI (`pip install boomtick-cli`), Docker (`ghcr.io/arii/boomtick`), and MCP package usage (`@arii/boomtick-mcp`).
 3. A clear "Onboarding Checklist" is present in the guide.
-4. The issue successfully validates against `td gh validate-issue`.
+4. The issue successfully validates against `python3 -m dev_tools.maintenance validate-github-issue`.

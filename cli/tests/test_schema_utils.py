@@ -61,25 +61,39 @@ def test_max_depth():
 
 
 def test_schema_command_integration():
+    import json
+
     from click.testing import CliRunner
     from dev_tools.cli import cli
 
     runner = CliRunner()
     # Test valid path
-    result = runner.invoke(cli, ["schema", "config view"])
+    result = runner.invoke(cli, ["schema", "read-issue"])
     assert result.exit_code == 0
     assert '"status": "success"' in result.output
-    assert "config view" in result.output
+    assert "read-issue" in result.output
 
     # Test invalid path
     result = runner.invoke(cli, ["schema", "nonexistent"])
     assert result.exit_code == 1
     assert "Command path not found" in result.output
 
-    # Test path that is a group (should succeed and return all subcommands)
-    result = runner.invoke(cli, ["schema", "config"])
+    result = runner.invoke(cli, ["schema"])
     assert result.exit_code == 0
-    assert "config view" in result.output
+    assert set(json.loads(result.output)["schema"]) == {
+        "read-repo-context",
+        "read-issue",
+        "read-pr",
+        "search-context",
+        "validate-spec",
+        "start-issue",
+        "issue-status",
+        "check-issue",
+        "diff-ux",
+        "review-issue",
+        "submit-issue",
+        "schema",
+    }
 
     # Test injection attempt (semicolon)
     result = runner.invoke(cli, ["schema", "gh; rm -rf /"])

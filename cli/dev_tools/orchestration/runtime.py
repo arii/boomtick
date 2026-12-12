@@ -307,7 +307,7 @@ class RuntimeMixin(QualityMixin):
         self, limit: int = 10, base_branch: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Orchestrates td doctor, typechecks, local linting, AST audit, overlap
+        Orchestrates doctor, typechecks, local linting, AST audit, overlap
         detection, and merge simulation into a unified preflight report.
         """
         results: Dict[str, Any] = {
@@ -478,8 +478,9 @@ class RuntimeMixin(QualityMixin):
             (
                 "Version Downgrade Check",
                 [
-                    dev_tools.orchestrator.get_config().cli_alias,
-                    "gh",
+                    sys.executable,
+                    "-m",
+                    "dev_tools.maintenance",
                     "verify-versions",
                 ],
             )

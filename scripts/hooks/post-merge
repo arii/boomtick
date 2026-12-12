@@ -32,8 +32,8 @@ fi
 # Unified init: fast-forward main, sync deps, refresh the RAG index.
 # Best effort — a missing/older td must never fail the merge.
 if command -v td >/dev/null 2>&1; then
-  td init --json >/dev/null 2>&1 \
-    || echo "[post-merge] td init failed (index may be stale)"
+  python3 -m dev_tools.maintenance initialize --json >/dev/null 2>&1 \
+    || echo "[post-merge] python3 -m dev_tools.maintenance initialize failed (index may be stale)"
 fi
 
 exit 0

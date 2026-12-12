@@ -755,7 +755,7 @@ Follow the "Audit comment template" in `docs/agent/issue-audit-rules.md` to post
             }
 
         # Determine runnable command based on highest-priority state
-        runnable_command = "td --json preflight"
+        runnable_command = "python3 -m dev_tools.maintenance --json preflight"
         open_prs = open_prs_res.get("prs", [])
 
         # 1. Check for merge conflicts
@@ -789,7 +789,7 @@ Follow the "Audit comment template" in `docs/agent/issue-audit-rules.md` to post
             if changes_requested_pr is not None:
                 runnable_command = f"td gh read-pr-reviews --pr {changes_requested_pr}"
             else:
-                runnable_command = "td --json preflight"
+                runnable_command = "python3 -m dev_tools.maintenance --json preflight"
 
         sessions_label = "UNKNOWN" if sessions_unknown else active_sessions_count
         suggestion = (

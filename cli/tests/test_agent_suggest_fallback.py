@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from click.testing import CliRunner
 
-from dev_tools.cli import cli
+from dev_tools.maintenance import maintenance
 
 
 def test_cli_agent_suggest():
@@ -23,6 +23,6 @@ def test_cli_agent_suggest():
             "fast_path": True,
             "counts": {"open_prs": 0, "failing_runs": 0, "active_sessions": 0},
         }
-        result = runner.invoke(cli, ["agent", "suggest"])
+        result = runner.invoke(maintenance, ["suggest-issues"])
         assert result.exit_code == 0
         assert "SUGGEST: none :: All queues clear and checks green." in result.output

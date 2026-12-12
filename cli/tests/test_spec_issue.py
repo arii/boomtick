@@ -2,10 +2,7 @@
 """Tests for td gh spec-issue (service-level; no network)."""
 
 import json
-from unittest.mock import patch
 
-from click.testing import CliRunner
-from dev_tools.cli import cli
 from dev_tools.services import spec_issue as spec
 
 
@@ -97,66 +94,6 @@ def test_gates_empty_checkout(tmp_path):
     assert spec.detect_gates(str(tmp_path)) == [
         "Scope: changes limited to the scope files above"
     ]
-
-
-def test_cli_dry_run_and_write(tmp_path):
-    root = _checkout(tmp_path)
-    runner = CliRunner()
-    with (
-        patch(
-            "dev_tools.orchestrator.Orchestrator.get_issue_details",
-            return_value={"title": "Fix login", "body": FULL_BODY},
-        ),
-        patch("dev_tools.orchestrator.Orchestrator.update_issue") as update_mock,
-        patch(
-            "dev_tools.services.local_sessions.repo_root_for", return_value=str(root)
-        ),
-    ):
-        result = runner.invoke(
-            cli, ["--json", "gh", "spec-issue", "12", "--path", str(root)]
-        )
-    assert result.exit_code == 0, result.output
-    payload = json.loads(result.output)
-    assert payload["ready"] is True
-    assert payload["wrote"] is False
-    update_mock.assert_not_called()
-
-
-def test_cli_write_calls_update(tmp_path):
-    root = _checkout(tmp_path)
-    runner = CliRunner()
-    with (
-        patch(
-            "dev_tools.orchestrator.Orchestrator.get_issue_details",
-            return_value={"title": "Fix login", "body": FULL_BODY},
-        ),
-        patch("dev_tools.orchestrator.Orchestrator.update_issue") as update_mock,
-        patch(
-            "dev_tools.services.local_sessions.repo_root_for", return_value=str(root)
-        ),
-    ):
-        result = runner.invoke(
-            cli, ["--json", "gh", "spec-issue", "12", "--write", "--path", str(root)]
-        )
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["wrote"] is True
-    update_mock.assert_called_once()
-    _kwargs = update_mock.call_args
-    assert "## Agent scope" in _kwargs.kwargs["body"]
-
-
-def test_cli_not_ready_exits_1(tmp_path):
-    root = _checkout(tmp_path)
-    runner = CliRunner()
-    with patch(
-        "dev_tools.orchestrator.Orchestrator.get_issue_details",
-        return_value={"title": "Fix login", "body": BARE_BODY},
-    ):
-        result = runner.invoke(
-            cli, ["--json", "gh", "spec-issue", "12", "--path", str(root)]
-        )
-    assert result.exit_code == 1
-    assert json.loads(result.output)["ready"] is False
 
 
 def test_manifest_accepts_complete_spec(tmp_path):

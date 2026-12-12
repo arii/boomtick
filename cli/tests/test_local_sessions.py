@@ -234,8 +234,8 @@ def test_repo_root_prefers_main_with_worktrees(repo):
 def test_system_prompt_starts_with_mandatory_protocol(repo, worktree):
     prompt = ls.build_system_prompt(str(worktree), "the brief")
     assert prompt.startswith("[MANDATORY LOW-TOKEN PROTOCOL FOR CLI AGENTS]")
-    assert "td init-and-rag" in prompt
-    assert "td verify-scope" in prompt
+    assert "td search-context" in prompt
+    assert "td check-issue" in prompt
     assert "the brief" in prompt
 
 

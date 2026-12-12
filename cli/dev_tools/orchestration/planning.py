@@ -275,7 +275,7 @@ Every finding must reference supplied evidence.
 Output exactly:
 
 ```bash
-td gh audit-pr {prNumber} --submit --execute
+python3 -m dev_tools.maintenance audit-pr {prNumber} --submit --execute
 ```
 
 Only after successful completion.
