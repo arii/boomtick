@@ -58,18 +58,14 @@ it.skipIf(!live)("records a settled review receipt on a checked managed issue he
   });
 }, 240_000);
 
-it.skipIf(!live)("reads a live issue and produces a deduplicated draft over the same MCP contract", async () => {
+it.skipIf(!live)("refuses unreserved issue extraction and produces a deduplicated pre-issue draft over the same MCP contract", async () => {
   const repo = process.env.BOOMTICK_LIVE_FACTORY_REPO_PATH;
   if (!repo) throw new Error("Set BOOMTICK_LIVE_FACTORY_REPO_PATH to a clean BoomTick checkout with a local RAG index.");
   const head = git(repo, "rev-parse", "HEAD");
   const params = { head, repo: "arii/boomtick", sessionId: "factory-issues-" + randomUUID(), maxCostUsd: 0.02 };
   await withMcp(repo, async (client) => {
-    const malformed = await workflow(client, "issue_brief", { ...params, issue: 0 });
-    expect(malformed.error).toContain("Input rejected");
-    const brief = await workflow(client, "issue_brief", { ...params, issue: 1613 });
-    expect(brief.status, brief.error ?? "").toBe("success");
-    expect(brief.result).toMatchObject({ head, issue: { number: 1613 }, brief: { checklist: expect.any(Array) } });
-    const briefReceipt = paidReceipt.parse(brief.result?.receipt);
+    const unreserved = await workflow(client, "issue_brief", { ...params, issue: 1613 });
+    expect(unreserved.error).toContain("Input rejected");
     const draft = await workflow(client, "triage_to_issue", {
       ...params, text: "Synthetic UI evidence: the imaginary purple carton counter displays negative zero after opening the archived list. Expected 0.",
     });
@@ -77,6 +73,6 @@ it.skipIf(!live)("reads a live issue and produces a deduplicated draft over the 
     expect(draft.result).toMatchObject({
       head, duplicates: [], issuePayload: { title: expect.any(String), body: expect.stringContaining("boomtick-triage-") },
     });
-    console.info("Live issue workflows", { head, brief: briefReceipt, triage: paidReceipt.parse(draft.result?.receipt) });
+    console.info("Live issue workflows", { head, triage: paidReceipt.parse(draft.result?.receipt) });
   });
 }, 240_000);

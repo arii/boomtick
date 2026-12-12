@@ -478,6 +478,9 @@ def test_cli_create_issue(origin_repo, monkeypatch):
         )
     )
     assert "Issue budget insufficient" in refused(*review_args)
+    assert "Issue budget insufficient" in refused(
+        "issue-brief", "--session-id", "brief", "--max-cost-usd", "0.02"
+    )
     assert json.loads(account.read_text())["history"][0]["cost_usd"] == "5"
     _git(["commit", "--allow-empty", "-qm", "advance HEAD"], tree)
     assert "Missing or stale check receipt" in refused(*submit_args)
@@ -491,14 +494,19 @@ def test_cli_create_issue(origin_repo, monkeypatch):
         "#!" + sys.executable + "\n"
         """import json, sys
 from pathlib import Path
-p = json.load(sys.stdin)["parameters"]
+request = json.load(sys.stdin)
+p = request["parameters"]
 fixture = Path(__file__).parent
 trace = "f220b612-e147-4890-9dfb-f9f945d241eb"
 Path(p["reservationTrace"]).write_text(trace + "\\n")
 (fixture / "receipt.json").write_text(json.dumps({"receipts": [{
     "trace_id": trace, "session_id": p["sessionId"], "billing_status": "complete",
-    "cost_complete": True, "cost_usd": 0, "upstream_attempts": 1,
+    "cost_complete": True, "cost_usd": 0.02 if request["workflow"] == "issue_brief" else 0, "upstream_attempts": 1,
 }]}))
+if request["workflow"] == "issue_brief":
+    assert p["snapshot"]["body"] != "New scope"
+    print(json.dumps({"status": "success", "result": {"head": p["head"], "receipt": {"traceId": trace}}}))
+    sys.exit(0)
 print(json.dumps({"status": "success", "result": {
     "head": p["head"], "specSha256": __import__("hashlib").sha256(Path(p["specFile"]).read_bytes()).hexdigest(),
     "review": {"recommendation": "Review Required", "receipts": [{"traceId": trace}]},
@@ -507,6 +515,14 @@ print(json.dumps({"status": "success", "result": {
     )
     mcp.chmod(0o755)
     monkeypatch.setenv("XDG_STATE_HOME", str(origin_repo.parent / "second-state"))
+    brief_args = ("issue-brief", "--session-id", "brief", "--max-cost-usd", "0.02")
+    assert td(tree, *brief_args)["result"]["receipt"]["traceId"] == review_trace
+    assert "already recorded" in refused(*brief_args)
+    new_account = (
+        origin_repo.parent
+        / "second-state/boomtick/issue-spend/example/checkpoint/99/account.json"
+    )
+    assert json.loads(new_account.read_text())["history"][0]["cost_usd"] == "0.02"
     td(tree, *review_args)
     assert td(tree, "issue-status")["receipts"]["review"]["trace_ids"] == [review_trace]
     gh.write_text(

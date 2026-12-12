@@ -31,15 +31,16 @@ const reviewInput = common.extend({
 const briefInput = common.extend({
   repo: repoName,
   issue: z.number().int().positive(),
+  reservationTrace: z.string().min(1),
+  snapshot: z.object({
+    repository: repoName, issue: z.number().int().positive(),
+    revision: z.string(), title: z.string(), body: z.string(), body_sha256: z.string(),
+  }).strict(),
 }).strict();
 const triageInput = common.extend({
   repo: repoName,
   text: z.string().trim().min(1).max(16_000).describe("Sanitized logs or browser evidence; do not include credentials."),
 }).strict();
-const issueSchema = z.object({
-  number: z.number().int().positive(), title: z.string(), body: z.string().nullable(),
-  updated_at: z.iso.datetime(), html_url: z.url(),
-});
 const briefSchema = z.strictObject({
   goal: z.string().min(1),
   checklist: z.array(z.string().min(1)).min(1).max(10),
@@ -138,9 +139,7 @@ async function assertServedRevision(address: string, sha: string) {
 }
 
 async function verifyAndReview(input: z.infer<typeof reviewInput>, { root, head, step }: RunContext): Promise<FlowResult> {
-  if (input.reservationTrace !== process.env.BOOMTICK_ISSUE_TRACE_FILE) {
-    throw new Error("Issue review must be launched from td with an active spend reservation.");
-  }
+  assertReservation(input.reservationTrace);
   const { base, spec } = await step("pin_inputs", async () => ({
     base: await reviewBase(root, head), spec: await exactSpec(root, head, input.specFile),
   }));
@@ -177,25 +176,41 @@ async function verifyAndReview(input: z.infer<typeof reviewInput>, { root, head,
   };
 }
 
-async function extract<S extends z.ZodType>(input: Common, schema: S, name: string, instructions: string, context: unknown) {
-  const client = await connectTwt(input, "factory_task_routing");
-  const payload = { ...twtJsonPayload({
-    name, schema: z.toJSONSchema(schema, { target: "draft-7" }),
-  }, JSON.stringify(context), instructions, { maxTokens: 1024, reasoningEffort: "none" }),
-    routing_decision: "factory:extract" };
-  const call = await client.completeJson(payload, input.maxCostUsd);
-  try {
-    if (!call.content || call.finishReason === "length") throw new Error("Incomplete output.");
-    return { payload: schema.parse(JSON.parse(call.content)), receipt: call.receipt };
-  } catch {
-    throw new Error(`TwT returned invalid workflow output (trace ${call.receipt.traceId}).`);
+function assertReservation(trace: string) {
+  if (trace !== process.env.BOOMTICK_ISSUE_TRACE_FILE) {
+    throw new Error("Issue workflow must be launched from td with an active spend reservation.");
   }
 }
 
+async function extract<S extends z.ZodType>(input: Common & { reservationTrace?: string }, schema: S,
+  task: string, name: string, instructions: string, context: unknown) {
+  const client = await connectTwt(input, "factory_task_outcomes", input.reservationTrace);
+  const payload = { ...twtJsonPayload({
+    name, schema: z.toJSONSchema(schema, { target: "draft-7" }),
+  }, JSON.stringify(context), instructions, { maxTokens: 1024, reasoningEffort: "none" }),
+    routing_decision: task };
+  const call = await client.completeJson(payload, input.maxCostUsd);
+  let parsed: z.output<S>;
+  try {
+    if (!call.content || call.finishReason === "length") throw new Error("Incomplete output.");
+    parsed = schema.parse(JSON.parse(call.content));
+  } catch {
+    await client.recordTaskOutcome(call.receipt.traceId, false);
+    throw new Error(`TwT returned invalid workflow output (trace ${call.receipt.traceId}).`);
+  }
+  await client.recordTaskOutcome(call.receipt.traceId, true);
+  return { payload: parsed, receipt: call.receipt };
+}
+
 async function issueBrief(input: z.infer<typeof briefInput>, { root, head, step }: RunContext): Promise<FlowResult> {
-  const issue = await step("read_issue", async () => {
+  assertReservation(input.reservationTrace);
+  const issue = await step("validate_snapshot", async () => {
     await assertRemote(root, input.repo);
-    return issueSchema.parse((await td(root, ["read-issue", String(input.issue), "--repo", input.repo])).issue);
+    const pinned = input.snapshot;
+    if (pinned.repository !== input.repo || pinned.issue !== input.issue || sha256(pinned.body) !== pinned.body_sha256) {
+      throw new Error("Issue snapshot identity or body hash does not match.");
+    }
+    return pinned;
   });
   const context = await step("rag_context", async () => {
     const primary = dirname(await gitRoot(root, "--git-common-dir"));
@@ -212,11 +227,11 @@ async function issueBrief(input: z.infer<typeof briefInput>, { root, head, step 
       return { filepath, start_line, end_line, text: lines.slice(start_line - 1, end_line).join("\n").slice(0, 2000) };
     }));
   });
-  const brief = await step("extract_brief", () => extract(input, briefSchema, "record_issue_brief",
+  const brief = await step("extract_brief", () => extract(input, briefSchema, "factory:issue_brief", "record_issue_brief",
     "Write a scoped implementation checklist. Follow the issue scope; do not invent requirements or expand it.", { issue, context }));
   return {
     output: {
-      repo: input.repo, issue: { number: issue.number, url: issue.html_url, updatedAt: issue.updated_at, bodySha256: sha256(issue.body ?? "") },
+      repo: input.repo, issue: { number: issue.issue, url: `https://github.com/${input.repo}/issues/${issue.issue}`, updatedAt: issue.revision, bodySha256: issue.body_sha256 },
       context: context.map(({ filepath, start_line, end_line }) => ({ filepath, start_line, end_line })),
       brief: brief.payload, receipt: brief.receipt,
     },
@@ -229,7 +244,7 @@ async function triageToIssue(input: z.infer<typeof triageInput>, { root, step }:
   await step("validate_repo", () => assertRemote(root, input.repo));
   const digest = sha256(input.text.normalize("NFKC").replace(/\s+/g, " ").trim());
   const marker = `boomtick-triage-${digest}`;
-  const triage = await step("extract_issue", () => extract(input, triageSchema, "record_issue_draft",
+  const triage = await step("extract_issue", () => extract(input, triageSchema, "factory:triage", "record_issue_draft",
     "Turn evidence into one actionable GitHub issue. Do not fabricate reproduction or include credentials in the draft.", input.text));
   const { title, problem, scope, doneWhen } = triage.payload;
   const titleKey = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();

@@ -78,6 +78,7 @@ MODEL_REFUSAL_STATUSES = (403,) + MODEL_UNAVAILABLE_STATUSES
 # same provider, bounded so one request cannot walk a whole
 # catalog (hundreds of rows) when the provider refuses every model.
 CANDIDATE_ATTEMPTS_PER_PROVIDER = 5
+FACTORY_TASKS = ("factory:review", "factory:issue_brief", "factory:triage")
 FACTORY_FREE_POOLS = ("groq", "nvidia", "openrouter", "sambanova", "cloudflare")
 FACTORY_PAID_POOLS = ("google", "nebius")
 ROUTE_TIERS = {
@@ -812,10 +813,9 @@ class Gateway:
         current = self.cooldown_time()
         best = None
         best_rank = None
-        factory_task = body.get("routing_decision") in (
-            "factory:review",
-            "factory:extract",
-        )
+        task = body.get("routing_decision")
+        factory_task = task in FACTORY_TASKS
+        outcomes = self.store.task_outcomes(task) if factory_task else {}
         paid_available = (
             budget is None or self.store.spend_today(self.free_providers) < budget
         )
@@ -878,7 +878,23 @@ class Gateway:
                             ceiling_blocked = True
                             continue
                 price, input_price, model_id = model_rank(model)
-                rank = (tier, price, input_price, provider_order, model_id)
+                if factory_task:
+                    successes, count = outcomes.get(key, (0, 0))
+                    efficacy = (successes + 1) / (count + 2)
+                    cost = (
+                        0 if model["free"] else route_cost_bound(body, provider, model)
+                    )
+                    rank = (
+                        tier,
+                        float("inf") if cost is None else cost / efficacy,
+                        -efficacy,
+                        price,
+                        input_price,
+                        provider_order,
+                        model_id,
+                    )
+                else:
+                    rank = (tier, price, input_price, provider_order, model_id)
                 if best_rank is None or rank < best_rank:
                     best, best_rank = (provider, model), rank
         return best, paid_block, ceiling_blocked, min(retry_at, default=None)
@@ -1655,6 +1671,7 @@ def create_app(store=None, client=None, configuration=None):
                 "task_routing",
                 "coding_cost_quote",
                 "factory_task_routing",
+                "factory_task_outcomes",
             ],
             "data": [
                 {
@@ -1817,6 +1834,37 @@ def create_app(store=None, client=None, configuration=None):
                 continue
             result.append(receipt_for_trace(trace))
         return {"receipts": result}
+
+    @app.post("/v1/receipts/task-outcome")
+    async def task_outcome(request: Request):
+        origin = request.headers.get("origin")
+        if origin is not None and not loopback_origin(origin):
+            return error_response("Only loopback origins are allowed", 403)
+        try:
+            body = await request.json()
+            trace_id = str(uuid.UUID(body["trace_id"]))
+            success = body["success"]
+            if type(success) is not bool:
+                raise ValueError
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return error_response("Expected UUID trace_id and boolean success", 400)
+        trace = storage.trace(trace_id)
+        session = request.headers.get("X-Session-Id")
+        if (
+            not trace
+            or not session
+            or trace["session_id"] != session
+            or trace.get("routing_decision") not in FACTORY_TASKS
+            or trace["http_status"] != 200
+        ):
+            return error_response(
+                "No matching successful factory dispatch receipt", 404
+            )
+        if not storage.record_task_outcome(trace, success):
+            return error_response(
+                "Task outcome already recorded with a different value", 409
+            )
+        return receipt_for_trace(storage.trace(trace_id))
 
     @app.get("/v1/observability")
     async def observability(

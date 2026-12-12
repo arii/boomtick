@@ -71,6 +71,8 @@ def receipt_for_trace(trace):
             "cost_basis",
             "billing_status",
             "overloaded_attempts",
+            "routing_decision",
+            "task_success",
         )
     }
     # Receipt tokens cover every dispatched attempt, not just the

@@ -87,10 +87,13 @@ export async function connectTwt(
   if (!features.includes(requiredFeature)) {
     throw new Error(`TwT does not advertise ${requiredFeature}; upgrade the gateway before reviewing.`);
   }
-  if (traceFile && !features.includes("factory_task_routing")) {
-    throw new Error("TwT does not advertise factory task routing; no dispatch attempted.");
+  if (traceFile && !features.includes("factory_task_outcomes")) {
+    throw new Error("TwT does not advertise factory task outcomes; no dispatch attempted.");
   }
   return {
+    recordTaskOutcome: async (traceId: string, success: boolean) => {
+      await send("receipts/task-outcome", { trace_id: traceId, success });
+    },
     quote: async (payload: object) => {
       const { body } = await send("chat/completions/quote", payload);
       const quote = z.discriminatedUnion("fits", [
@@ -108,6 +111,7 @@ export async function connectTwt(
       const receipt = parseReceipt(headers, ceiling);
       const parsed = jsonCompletionSchema.safeParse(body);
       if (!parsed.success) {
+        if ("routing_decision" in payload) await send("receipts/task-outcome", { trace_id: receipt.traceId, success: false });
         throw new Error(`TwT returned an invalid JSON completion envelope (trace ${receipt.traceId}).`);
       }
       const { finish_reason, message } = parsed.data.choices[0];

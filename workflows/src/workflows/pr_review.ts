@@ -190,24 +190,27 @@ export async function reviewPatch(raw: unknown) {
         droppedObservations: 0, droppedFindings: 0,
       };
       receipts.push(receipt);
-      const trace = `(trace ${receipt.traceId})`;
-      if (call.finishReason === "length") {
-        throw new Error(`TwT review JSON output truncated at ${chunk.payload.max_tokens} tokens ${trace}.`);
-      }
-      if (!call.content?.trim()) {
-        throw new Error(`TwT review returned no JSON content ${trace}.`);
-      }
-      let json: unknown;
+      let evidence: ReturnType<typeof groundObservations>;
       try {
-        json = JSON.parse(call.content);
-      } catch {
-        throw new Error(`TwT review returned malformed JSON ${trace}.`);
+        const trace = `(trace ${receipt.traceId})`;
+        if (call.finishReason === "length") {
+          throw new Error(`TwT review JSON output truncated at ${chunk.payload.max_tokens} tokens ${trace}.`);
+        }
+        if (!call.content?.trim()) throw new Error(`TwT review returned no JSON content ${trace}.`);
+        let json: unknown;
+        try {
+          json = JSON.parse(call.content);
+        } catch {
+          throw new Error(`TwT review returned malformed JSON ${trace}.`);
+        }
+        const parsed = reviewOutput.safeParse(json);
+        if (!parsed.success) throw new Error(`TwT review JSON did not match the review schema ${trace}.`);
+        evidence = groundObservations(chunk.groups, parsed.data.observations);
+      } catch (error) {
+        if (reservationTrace) await client.recordTaskOutcome(receipt.traceId, false);
+        throw error;
       }
-      const parsed = reviewOutput.safeParse(json);
-      if (!parsed.success) {
-        throw new Error(`TwT review JSON did not match the review schema ${trace}.`);
-      }
-      const evidence = groundObservations(chunk.groups, parsed.data.observations);
+      if (reservationTrace) await client.recordTaskOutcome(receipt.traceId, evidence.droppedObservations === 0);
       receipt.droppedObservations = evidence.droppedObservations;
       receipt.droppedFindings = evidence.droppedFindings;
       grounded.push(...evidence.grounded);

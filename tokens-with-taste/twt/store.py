@@ -45,6 +45,10 @@ class Store:
             CREATE INDEX IF NOT EXISTS traces_timestamp ON traces(timestamp);
             CREATE INDEX IF NOT EXISTS traces_route_timestamp
                 ON traces(json_extract(data, '$.route'), timestamp DESC);
+            CREATE TABLE IF NOT EXISTS task_outcomes (
+                trace_id TEXT PRIMARY KEY, task TEXT NOT NULL, provider TEXT NOT NULL,
+                model TEXT NOT NULL, success INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS task_outcomes_task ON task_outcomes(task);
             CREATE TABLE IF NOT EXISTS trace_reservations (id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS openai_reservations (
                 day TEXT NOT NULL, trace_id TEXT NOT NULL, cost REAL NOT NULL,
@@ -455,6 +459,40 @@ class Store:
             "SELECT data FROM traces WHERE id=?", (trace_id,)
         ).fetchone()
         return json.loads(row[0]) if row else None
+
+    def record_task_outcome(self, trace, success):
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO task_outcomes VALUES (?, ?, ?, ?, ?)",
+                (
+                    trace["trace_id"],
+                    trace["routing_decision"],
+                    trace["provider"],
+                    trace["model"],
+                    success,
+                ),
+            )
+            row = self.db.execute(
+                "SELECT success FROM task_outcomes WHERE trace_id=?",
+                (trace["trace_id"],),
+            ).fetchone()
+            if bool(row[0]) != success:
+                return False
+            self.db.execute(
+                "UPDATE traces SET data=json_set(data, '$.task_success', json(?)) WHERE id=?",
+                (json.dumps(success), trace["trace_id"]),
+            )
+            return True
+
+    def task_outcomes(self, task):
+        return {
+            (provider, model): (successes, count)
+            for provider, model, successes, count in self.db.execute(
+                "SELECT provider, model, SUM(success), COUNT(*) FROM task_outcomes "
+                "WHERE task=? GROUP BY provider, model",
+                (task,),
+            )
+        }
 
     def spend_today(self, free_providers=()):
         """Count each dispatched attempt; unbounded spend exhausts any budget."""

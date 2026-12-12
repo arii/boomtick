@@ -88,6 +88,7 @@ def test_schema_command_integration():
         "validate-spec",
         "start-issue",
         "issue-status",
+        "issue-brief",
         "check-issue",
         "diff-ux",
         "review-issue",

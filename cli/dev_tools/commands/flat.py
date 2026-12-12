@@ -94,7 +94,7 @@ def exact_head(root, expected=None):
     return head
 
 
-def check_plan(root):
+def check_environment(root):
     plan = Path(root, ".github/check-plan.json")
     runner = Path(root, "scripts/check-plan.py")
     if not plan.is_file() or not runner.is_file():
@@ -103,12 +103,14 @@ def check_plan(root):
         )
     requirements = []
     if Path(root, "cli/requirements-dev.txt").is_file():
-        requirements += ["-r", "cli/requirements-dev.txt", "-e", "./cli"]
+        requirements += ["-r", "cli/requirements-dev.txt"]
+    if Path(root, "cli/pyproject.toml").is_file():
+        requirements += ["-e", "./cli"]
     if Path(root, "tokens-with-taste/pyproject.toml").is_file():
         requirements += ["./tokens-with-taste[test]"]
     venv = Path(root, ".td-issue/venv")
+    python = venv / "bin/python" if requirements else Path(sys.executable)
     if requirements:
-        python = venv / "bin/python"
         if not python.exists():
             run_command([sys.executable, "-m", "venv", str(venv)], cwd=root)
         run_command(
@@ -125,9 +127,20 @@ def check_plan(root):
         run_command(["pnpm", "install", "--frozen-lockfile"], cwd=root)
     env = {
         **os.environ,
-        "PATH": str(venv / "bin") + os.pathsep + os.environ["PATH"],
+        "PATH": str(python.parent) + os.pathsep + os.environ["PATH"],
+        "PYTHONPATH": os.pathsep.join(
+            str(Path(root, item)) for item in ("cli", "tokens-with-taste")
+        ),
     }
-    return run_command([sys.executable, str(runner)], cwd=root, env=env)
+    if requirements:
+        env["BOOMTICK_CHECK_PYTHON"] = str(python)
+    return python, env
+
+
+def check_plan(root, python, env):
+    return run_command(
+        [str(python), str(Path(root, "scripts/check-plan.py"))], cwd=root, env=env
+    )
 
 
 def require_receipts(journal, head, names):
@@ -281,6 +294,26 @@ def check_issue(ctx, issue, spec_file):
     try:
         checkpoint = checkpoint_for(root, number)
         head = exact_head(root)
+        worktree_python = Path(root, ".td-issue/venv/bin/python")
+        if Path(root, "cli/pyproject.toml").is_file() and sys.executable != str(
+            worktree_python
+        ):
+            with issue_journal.transaction(root, checkpoint, tree["branch"]):
+                python, env = check_environment(root)
+            args = [str(python), "-m", "dev_tools.cli"]
+            if ctx.obj["JSON"]:
+                args.append("--json")
+            result = subprocess.run(
+                [*args, "check-issue", str(number), "--spec-file", str(approved)],
+                cwd=root,
+                env=env,
+                check=False,
+            )
+            ctx.exit(result.returncode)
+        if not Path(root, "cli/pyproject.toml").is_file():
+            python, env = check_environment(root)
+        else:
+            python, env = Path(sys.executable), os.environ
         with issue_spend.account(checkpoint["repository"], number) as (ledger, _):
             ledger.reconcile()
             ledger.spent()
@@ -294,7 +327,7 @@ def check_issue(ctx, issue, spec_file):
                 issue_journal.write_json(path, journal)
                 spec_digest = hashlib.sha256(approved.read_bytes()).hexdigest()
                 checks = {
-                    "plan": check_plan(root),
+                    "plan": check_plan(root, python, env),
                     "audit": gates_audit.audit_code(root),
                 }
                 if checks["audit"]["passed"] is not True:
@@ -340,6 +373,99 @@ def diff_ux(ctx, base, head, routes):
     ctx.invoke(sessions.ux_diff, base=base, head=head, routes=routes)
 
 
+def dispatch_issue(root, ledger, lock, workflow, session_id, max_cost_usd, params):
+    if not os.environ.get("TWT_UDS"):
+        raise issue_journal.JournalError(
+            "Set TWT_UDS to the gateway socket for issue accounting."
+        )
+    trace_file = ledger.reserve(session_id, max_cost_usd)
+    result = subprocess.run(
+        ["boomtick-mcp", "--workflow"],
+        input=json.dumps(
+            {
+                "workflow": workflow,
+                "parameters": {
+                    **params,
+                    "worktree": root,
+                    "sessionId": session_id,
+                    "maxCostUsd": max_cost_usd,
+                    "reservationTrace": str(trace_file),
+                },
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=root,
+        pass_fds=(lock,),
+        env={
+            **os.environ,
+            "BOOMTICK_REPO_PATH": checkout()[1],
+            "BOOMTICK_ISSUE_TRACE_FILE": str(trace_file),
+            "TWT_BASE_URL": "http://localhost/v1",
+        },
+    )
+    settled = ledger.reconcile()
+    try:
+        reply = json.loads(result.stdout)
+    except ValueError as exc:
+        raise issue_journal.JournalError(
+            f"{workflow} returned no valid workflow receipt."
+        ) from exc
+    if result.returncode or reply.get("status") != "success":
+        raise issue_journal.JournalError(reply.get("error") or f"{workflow} failed.")
+    return reply, settled
+
+
+def settled_traces(settled, traces):
+    if (
+        not traces
+        or not settled
+        or traces != {row["trace_id"] for row in settled["receipts"]}
+        or any(row["billing_status"] != "complete" for row in settled["receipts"])
+    ):
+        raise issue_journal.JournalError("Missing or unsettled workflow receipts.")
+
+
+@click.command()
+@click.argument("issue", type=ISSUE_NUMBER, required=False)
+@click.option("--session-id", required=True)
+@click.option("--max-cost-usd", type=click.FloatRange(min=0), required=True)
+@click.pass_context
+def issue_brief(ctx, issue, session_id, max_cost_usd):
+    """Extract a brief for a managed issue under its spend ledger."""
+    number, tree = issue_worktree(issue)
+    root = tree["path"]
+    try:
+        checkpoint = checkpoint_for(root, number)
+        head = exact_head(root)
+        with issue_spend.account(checkpoint["repository"], number) as (ledger, lock):
+            ledger.reconcile()
+            with issue_journal.transaction(root, checkpoint, tree["branch"]) as (
+                snapshot,
+                _,
+                _,
+            ):
+                params = {
+                    "head": head,
+                    "repo": checkpoint["repository"],
+                    "issue": number,
+                    "snapshot": snapshot,
+                }
+            reply, settled = dispatch_issue(
+                root, ledger, lock, "issue_brief", session_id, max_cost_usd, params
+            )
+            settled_traces(settled, {reply["result"]["receipt"]["traceId"]})
+            if reply["result"]["head"] != head:
+                raise issue_journal.JournalError(
+                    "Issue brief did not attest the exact HEAD."
+                )
+            exact_head(root, head)
+    except (issue_journal.JournalError, issue_state.IssueStateError) as exc:
+        err(ctx, str(exc))
+    out(ctx, "Issue brief extracted.", data=reply)
+
+
 @cli.command()
 @click.argument("issue", type=ISSUE_NUMBER, required=False)
 @click.option("--spec-file", type=click.Path(dir_okay=False))
@@ -369,59 +495,21 @@ def review_issue(ctx, issue, spec_file, session_id, max_cost_usd):
                     )
                 journal["receipts"].pop("review", None)
                 issue_journal.write_json(path, journal)
-            if not os.environ.get("TWT_UDS"):
-                raise issue_journal.JournalError(
-                    "Set TWT_UDS to the gateway socket for issue accounting."
-                )
-            trace_file = ledger.reserve(session_id, max_cost_usd)
-            request = {
-                "workflow": "verify_and_review",
-                "parameters": {
-                    "head": head,
-                    "worktree": root,
-                    "specFile": os.path.relpath(approved, root),
-                    "sessionId": session_id,
-                    "maxCostUsd": max_cost_usd,
-                    "reservationTrace": str(trace_file),
-                },
-            }
-            result = subprocess.run(
-                ["boomtick-mcp", "--workflow"],
-                input=json.dumps(request),
-                capture_output=True,
-                text=True,
-                check=False,
-                cwd=root,
-                pass_fds=(lock,),
-                env={
-                    **os.environ,
-                    "BOOMTICK_REPO_PATH": checkout()[1],
-                    "BOOMTICK_ISSUE_TRACE_FILE": str(trace_file),
-                    "TWT_BASE_URL": "http://localhost/v1",
-                },
+            reply, settled = dispatch_issue(
+                root,
+                ledger,
+                lock,
+                "verify_and_review",
+                session_id,
+                max_cost_usd,
+                {"head": head, "specFile": os.path.relpath(approved, root)},
             )
-            settled = ledger.reconcile()
-            try:
-                reply = json.loads(result.stdout)
-            except ValueError as exc:
-                raise issue_journal.JournalError(
-                    "Issue review workflow returned no valid receipt."
-                ) from exc
-            if result.returncode or reply.get("status") != "success":
-                raise issue_journal.JournalError(
-                    reply.get("error") or "Issue review workflow failed."
-                )
             evidence = reply["result"]
             review = evidence["review"]
             traces = {row["traceId"] for row in review["receipts"]}
+            settled_traces(settled, traces)
             if (
-                not traces
-                or not settled
-                or traces != {row["trace_id"] for row in settled["receipts"]}
-                or any(
-                    row["billing_status"] != "complete" for row in settled["receipts"]
-                )
-                or evidence["head"] != head
+                evidence["head"] != head
                 or evidence["specSha256"] != digest
                 or review.get("recommendation") == "Not Approved"
             ):

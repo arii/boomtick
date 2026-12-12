@@ -1291,3 +1291,57 @@ def test_factory_route_uses_catalog_free_then_google_then_nebius(
     assert status == 200
     assert headers["X-Provider-Used"] == expected
     assert called == [expected + ".test"]
+
+
+def test_factory_receipt_outcomes_rank_only_the_matching_task(store, monkeypatch):
+    config = setup(
+        store,
+        monkeypatch,
+        provider_ids=["groq", "nvidia"],
+        free=True,
+        input_price=0,
+        output_price=0,
+        max_output_tokens=128,
+    )
+
+    async def scenario():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=reply()))
+        ) as upstream:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(create_app(store, upstream, config)),
+                base_url="http://test",
+            ) as api:
+                headers = {"X-Session-Id": "factory-rank", "X-Max-Cost-Usd": "0"}
+                payload = {
+                    **REQUEST,
+                    "model": "route:coding",
+                    "stream": False,
+                    "max_tokens": 32,
+                }
+
+                async def call(task):
+                    response = await api.post(
+                        "/v1/chat/completions",
+                        headers=headers,
+                        json={**payload, "routing_decision": task},
+                    )
+                    assert response.status_code == 200, response.text
+                    return response.headers["X-Provider-Used"], response.headers[
+                        "X-Trace-Id"
+                    ]
+
+                provider, trace = await call("factory:issue_brief")
+                assert provider == "groq"
+                outcome = await api.post(
+                    "/v1/receipts/task-outcome",
+                    headers=headers,
+                    json={"trace_id": trace, "success": False},
+                )
+                assert outcome.status_code == 200, outcome.text
+                receipt = await api.post("/v1/receipts", json={"trace_ids": [trace]})
+                assert receipt.json()["receipts"][0]["task_success"] is False
+                assert (await call("factory:issue_brief"))[0] == "nvidia"
+                assert (await call("factory:review"))[0] == "groq"
+
+    asyncio.run(scenario())
