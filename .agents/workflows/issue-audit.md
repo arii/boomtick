@@ -15,8 +15,8 @@ You must continue working until every open issue has been reviewed. Do not stop 
    ```
 3. Verify environment and remote setup:
    ```bash
-   td doctor
-   td gh detect-conflicts
+   python3 -m dev_tools.maintenance doctor
+   python3 -m dev_tools.maintenance find-overlaps
    ```
 4. Create or update an `issue-audit-status.md` file before beginning detailed audit work.
 5. Keep `issue-audit-status.md` updated as you complete each issue review.
@@ -25,20 +25,20 @@ Use the dev-tools CLI wherever it helps inspect issues, labels, linked PRs, bran
 
 ```bash
 # Search for issues (state defaults to open)
-td gh search-issues --state open --limit 10
+gh issue list --state open --limit 10
 
 # Validate a single issue or all open issues
-td gh validate-issue --issue-number <N>
-td gh validate-issue --all-open
+python3 -m dev_tools.maintenance validate-github-issue --issue-number <N>
+python3 -m dev_tools.maintenance validate-github-issue --all-open
 
 # View PR status board to cross-reference active work
-td gh status-board
+python3 -m dev_tools.maintenance status-board
 
 # Check for overlapping / duplicate PR work
-td gh overlaps
+python3 -m dev_tools.maintenance find-overlaps
 
 # Post a comment to an issue (dry-run by default, requires --execute to actually post)
-td gh validate-issue --all-open --post-comments --execute
+python3 -m dev_tools.maintenance validate-github-issue --all-open --post-comments --execute
 ```
 
 ---
@@ -162,7 +162,7 @@ If repository permissions and tooling allow it, update issues directly after wri
 
 ```bash
 # Post audit comments and apply label updates
-td gh validate-issue --all-open --post-comments --execute
+python3 -m dev_tools.maintenance validate-github-issue --all-open --post-comments --execute
 ```
 
 ---

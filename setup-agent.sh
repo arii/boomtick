@@ -405,9 +405,9 @@ run_validation() {
     pnpm --filter @arii/boomtick-mcp run build || true
     if command -v td >/dev/null 2>&1; then
       log "Registering boomtick-mcp in host configurations..."
-      td mcp install --execute || true
+      python3 -m dev_tools.maintenance install-mcp --execute || true
       log "Warming repository agent context index..."
-      td context-warm || true
+      python3 -m dev_tools.maintenance warm-context || true
     fi
   fi
 }

@@ -14,7 +14,7 @@ Load the saved environment and check the CLI:
 
 ```bash
 source "$HOME/.config/boomtick/env.sh"
-td doctor
+python3 -m dev_tools.maintenance doctor
 ```
 
 For MCP registration and direct stdio use, see [onboarding](docs/onboarding.md).

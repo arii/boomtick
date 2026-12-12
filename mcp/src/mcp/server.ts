@@ -9,33 +9,14 @@ import {
   ListPromptsRequestSchema,
   GetPromptRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { config } from "../config.js";
+import { config, initializeConfig } from "../config.js";
 import { createSuccessResult, createErrorResult } from "../lib/result.js";
-import { MCP_TOOLS, MCP_PROMPTS, MCP_RESOURCES, MCP_RESOURCE_TEMPLATES } from "./definitions.js";
-import { normalizeArguments } from "../lib/param_utils.js";
-import { checkTdAvailability, recordTdPreflight } from "../lib/tdHealth.js";
-import { repoContextHandler, RepoContextInputSchema } from "../tools/repo.context.js";
-import { repoTestHandler, RepoTestInputSchema } from "../tools/repo.tests.js";
-import { githubPrHandler, GithubPrInputSchema } from "../tools/github.pr.js";
-import { githubIssueHandler, GithubIssueInputSchema } from "../tools/github.issue.js";
-import { createIssueHandler, CreateIssueInputSchema } from "../tools/github.create_issue.js";
-import { tdInitHandler, TdInitInputSchema } from "../tools/td.init.js";
-import { tdRagHandler, TdRagInputSchema } from "../tools/td.rag.js";
-import { tdValidateIssueHandler, TdValidateIssueInputSchema } from "../tools/td.validate_issue.js";
-import { tdVerifyScopeHandler, TdVerifyScopeInputSchema } from "../tools/td.verify_scope.js";
-import { tdAuditWorktreeHandler, TdAuditWorktreeInputSchema } from "../tools/td.audit_worktree.js";
-import { tdUxDiffHandler, TdUxDiffInputSchema } from "../tools/td.ux_diff.js";
-import { runWorkflowHandler, describeWorkflowRegistry } from "../tools/run_workflow.js";
-
-
-import { agentSubmitPrHandler } from "../tools/agent.submit_pr.js";
-import { AgentSubmitPrInputSchema, RunWorkflowInputSchema } from "../tools/contract.js";
-
-// NOTE (#1139 item 1): worktree lifecycle moved to the orchestrator
-// (`td worktree` / cli/dev_tools/services/worktrees.py). The worktree.*
-// MCP tools were deleted; do not re-add them here.
+import { MCP_PROMPTS, MCP_RESOURCES, MCP_RESOURCE_TEMPLATES } from "./definitions.js";
+import { flatTools, flatToolDefinitions } from "./flat-tools.js";
+import { checkTdAvailability } from "../lib/tdHealth.js";
+import { describeWorkflowRegistry } from "../tools/run_workflow.js";
 import { getChangedFiles } from "../lib/git.js";
-import { runTDCli } from "../lib/tdCli.js";
+import { runCommand } from "../lib/shell.js";
 
 import fs from "fs/promises";
 import { existsSync, readFileSync } from "fs";
@@ -186,7 +167,9 @@ export class BoomtickMCPServer {
         uri === "repo://ci/latest-run" ||
         uri === "repo://ci-latest-run"
       ) {
-        const workflowRuns = await runTDCli(["repo", "workflow-runs"], "fetch workflow runs");
+        const result = await runCommand("gh", ["run", "list", "--json", "databaseId,displayTitle,status,conclusion,url"]);
+        if (result.exitCode !== 0) throw new Error(result.stderr);
+        const workflowRuns: unknown = JSON.parse(result.stdout);
         return {
           contents: [{ uri, mimeType: "application/json", text: JSON.stringify(workflowRuns, null, 2) }],
         };
@@ -206,16 +189,19 @@ export class BoomtickMCPServer {
       }
       if (uri.startsWith("mcp://git/diff/") || uri.startsWith("repo://diff/")) {
         const prNumber = parseInt(uri.split("/").pop() || "");
-        const result = await githubPrHandler({ prNumber, include: ["diff"] });
-        const diffPayload = (result as Record<string, unknown>).diff as { diffText?: string } | undefined;
+        if (!Number.isSafeInteger(prNumber) || prNumber < 1) throw new Error("Invalid pull request number.");
+        const result = await runCommand("gh", ["pr", "diff", String(prNumber)]);
+        if (result.exitCode !== 0) throw new Error(result.stderr);
         return {
-          contents: [{ uri, mimeType: "text/plain", text: diffPayload?.diffText ?? "" }],
+          contents: [{ uri, mimeType: "text/plain", text: result.stdout }],
         };
       }
       if (uri.startsWith("mcp://ci/logs/") || uri.startsWith("repo://ci/")) {
         const prNumber = parseInt(uri.split("/").pop() || "");
-        const result = await githubPrHandler({ prNumber, include: ["ciLogs"] });
-        const logs = (result as Record<string, unknown>).ciLogs ?? {};
+        if (!Number.isSafeInteger(prNumber) || prNumber < 1) throw new Error("Invalid pull request number.");
+        const result = await runCommand("gh", ["pr", "checks", String(prNumber), "--json", "name,state,link"]);
+        if (![0, 1, 8].includes(result.exitCode ?? -1)) throw new Error(result.stderr);
+        const logs: unknown = JSON.parse(result.stdout);
         return {
           contents: [{ uri, mimeType: "application/json", text: JSON.stringify(logs, null, 2) }],
         };
@@ -233,49 +219,16 @@ export class BoomtickMCPServer {
   private setupToolHandlers(server: Server) {
     server.setRequestHandler(ListToolsRequestSchema, async () => {
       return {
-        tools: MCP_TOOLS,
+        tools: flatToolDefinitions,
       };
     });
 
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
       try {
-        const normalizedToolName = request.params.name;
-        const normArgs = normalizeArguments(request.params.arguments as Record<string, unknown>);
-
-        switch (normalizedToolName) {
-          case "repo_context":
-            return createSuccessResult(await repoContextHandler(RepoContextInputSchema.parse(normArgs)));
-          case "repo_test":
-            return createSuccessResult(await repoTestHandler(RepoTestInputSchema.parse(normArgs)));
-          case "github_pr":
-            return createSuccessResult(await githubPrHandler(GithubPrInputSchema.parse(normArgs)));
-          case "github_issue":
-            return createSuccessResult(await githubIssueHandler(GithubIssueInputSchema.parse(normArgs)));
-          case "github_create_issue":
-            return createSuccessResult(await createIssueHandler(CreateIssueInputSchema.parse(normArgs)));
-          case "td_init":
-            return createSuccessResult(await tdInitHandler(TdInitInputSchema.parse(normArgs)));
-          case "td_rag":
-            return createSuccessResult(await tdRagHandler(TdRagInputSchema.parse(normArgs)));
-          case "td_validate_issue":
-            return createSuccessResult(await tdValidateIssueHandler(TdValidateIssueInputSchema.parse(normArgs)));
-          case "td_verify_scope":
-            return createSuccessResult(await tdVerifyScopeHandler(TdVerifyScopeInputSchema.parse(normArgs)));
-          case "td_audit_worktree":
-            return createSuccessResult(await tdAuditWorktreeHandler(TdAuditWorktreeInputSchema.parse(normArgs)));
-          case "td_ux_diff": {
-            const result = await tdUxDiffHandler(TdUxDiffInputSchema.parse(normArgs));
-            return { ...createSuccessResult(result), isError: result.status === "error" };
-          }
-
-          case "run_workflow":
-            return createSuccessResult(await runWorkflowHandler(RunWorkflowInputSchema.parse(normArgs)));
-
-          case "agent_submit_pr":
-            return createSuccessResult(await agentSubmitPrHandler(AgentSubmitPrInputSchema.parse(normArgs)));
-          default:
-            return createErrorResult(`Tool not found: ${request.params.name}`);
-        }
+        const name = request.params.name;
+        if (!Object.hasOwn(flatTools, name)) return createErrorResult(`Tool not found: ${name}`);
+        const tool = flatTools[name as keyof typeof flatTools];
+        return createSuccessResult(await tool.invoke(request.params.arguments ?? {}));
       } catch (error) {
         return createErrorResult(error instanceof Error ? error.message : String(error));
       }
@@ -330,23 +283,12 @@ export class BoomtickMCPServer {
       .filter(Boolean)
       .join(path.delimiter);
 
-    // 3. SAFE REPOSITORY RESOLUTION
-    const repoPath = config.repoPath || projectRoot;
-
-    // 4. SECURE, UNIX-ONLY PRE-FLIGHT CHECK FOR TD — warn and continue
-    // instead of exiting: a missing or broken td degrades the td.* tools
-    // and the github tools that shell out to it (github_issue,
-    // github_create_issue) but the rest of the server still works. The
-    // outcome is surfaced through boomtick_health as the tdAvailable flag.
-    const preflight = checkTdAvailability(repoPath);
-    recordTdPreflight(preflight);
-
-    if (preflight.available) {
-      console.error("✅ td verified on PATH securely");
-    } else {
-      console.error("⚠️ td pre-flight check failed — td.* and github_issue/github_create_issue tools will degrade:", preflight.reason);
-      console.error("Please ensure the project is installed: pip install -e .");
+    initializeConfig(projectRoot);
+    const preflight = checkTdAvailability(projectRoot);
+    if (!preflight.available) {
+      throw new Error(`Flat CLI discovery failed: ${preflight.reason}`);
     }
+    console.error("td verified on PATH");
   }
 
   async run() {

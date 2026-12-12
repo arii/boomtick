@@ -28,7 +28,7 @@ The autonomous agent must follow a highly structured, multi-phase execution loop
 # Alternatives Considered
 
 - **Expanding `review-pr.md`**: Considered expanding the existing PR review workflow to cover CI remediation. This was rejected because CI remediation is a distinct, highly complex operation that requires dedicated isolation, specific local testing environments, and retry-loop tracking. Combining them would bloat the context window of the review agent.
-- **Using raw bash commands only**: Considered relying solely on raw bash commands instead of `td` tools. This was rejected because the `td` toolset (e.g. `td doctor`) enforces critical environment, version, and dependency invariants that protect repository integrity.
+- **Using raw bash commands only**: Considered relying solely on raw bash commands instead of `td` tools. This was rejected because the `td` toolset (e.g. `python3 -m dev_tools.maintenance doctor`) enforces critical environment, version, and dependency invariants that protect repository integrity.
 
 # Architectural Impact
 
@@ -60,7 +60,7 @@ The agent must initialize its sandbox environment exactly as follows:
   ```
 - Run the doctor tool to verify that the CLI, Node, and pnpm versions are properly pinned and healthy:
   ```bash
-  td doctor
+  python3 -m dev_tools.maintenance doctor
   ```
 
 ## Step 2: Log Retrieval
@@ -70,7 +70,7 @@ The agent must initialize its sandbox environment exactly as follows:
   ```
 - Alternatively, if running under a PR or commit context, fetch the latest check run logs using `td` or `gh`:
   ```bash
-  td gh audit-pr <PR_NUMBER> --fetch
+  python3 -m dev_tools.maintenance audit-pr <PR_NUMBER> --fetch
   ```
 - Extract the failing lines or test traces. If the log is too large, the agent should search for keywords like `ERROR`, `FAIL`, `Vitest`, or `pytest`.
 
@@ -124,19 +124,19 @@ The CI Remediation Agent Workflow is considered complete and successful when all
 
 ### Acceptance Criteria
 - [ ] **Verification**: The file `.agents/workflows/ci-remediation.md` exists and contains all required spec-driven sections.
-- [ ] **Setup Instructions**: The workflow explicitly mandates environment setup with `source .venv/bin/activate` and `td doctor`.
+- [ ] **Setup Instructions**: The workflow explicitly mandates environment setup with `source .venv/bin/activate` and `python3 -m dev_tools.maintenance doctor`.
 - [ ] **Log Triage**: Detailed instructions are provided to retrieve CI logs using `gh` or `td`.
 - [ ] **Validation Protocol**: The workflow requires lint, type checks, and focused verification of the failing CI job or affected behavior.
 - [ ] **Attempt Limit**: An explicit maximum limit of 3 tries is defined to prevent infinite agent loops.
 - [ ] **No Regressions**: The affected functional checks pass.
-- [ ] **Zero Findings**: Running `td gh validate-issue --file .agents/workflows/ci-remediation.md` returns zero findings and zero warnings.
+- [ ] **Zero Findings**: Running `td validate-spec .agents/workflows/ci-remediation.md` returns zero findings and zero warnings.
 
 ### Validation Steps
 1. Verify that the `.agents/workflows/ci-remediation.md` file is present in the repository.
 2. Run the validation tool to ensure the markdown structure conforms to the specifications:
    ```bash
    source .venv/bin/activate
-   td gh validate-issue --file .agents/workflows/ci-remediation.md
+   td validate-spec .agents/workflows/ci-remediation.md
    ```
 3. Run workspace lint and type checks, then the focused checks from Step 4:
    ```bash

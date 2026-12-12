@@ -296,6 +296,84 @@ def validate_issue_spec(ctx, file, repo_root):
         _handle_unexpected_error(ctx, "validate-issue", e)
 
 
+def verify_worktree_scope(spec_file, worktree, auto_revert, issue):
+    from dev_tools.services import scope_gate
+
+    with open(spec_file, encoding="utf-8") as handle:
+        spec_text = handle.read()
+    changed = _worktree_changed_files(worktree)
+    forbidden_norm = {
+        entry.strip().lower().lstrip("./")
+        for entry in _spec_backtick_paths(spec_text, "forbidden files", "forbidden")
+    }
+    allowed_norm = {
+        os.path.normpath(entry).lower()
+        for entry in _spec_backtick_paths(spec_text, "allowed files", "allowed")
+    }
+
+    def scope_violations(paths):
+        _, _, disallowed = scope_gate.check_scope(
+            paths, spec_text, root=worktree, issue=issue
+        )
+        return sorted(
+            path
+            for path in paths
+            if os.path.normpath(path).lower() not in allowed_norm
+            and (
+                path in disallowed
+                or any(
+                    path.lower() == norm or path.lower().endswith("/" + norm)
+                    for norm in forbidden_norm
+                )
+            )
+        )
+
+    violations = scope_violations(changed)
+    passed = not violations
+    reverted = []
+    if auto_revert and violations:
+        for path in violations:
+            full = os.path.join(worktree, path)
+            if os.path.isdir(full):
+                continue
+            if os.path.isfile(full):
+                tracked = run_command(
+                    [
+                        "git",
+                        "-C",
+                        worktree,
+                        "ls-files",
+                        "--error-unmatch",
+                        "--",
+                        path,
+                    ],
+                    check=False,
+                )
+                if tracked.returncode == 0:
+                    res = run_command(
+                        ["git", "-C", worktree, "checkout", "--", path], check=False
+                    )
+                else:
+                    try:
+                        os.remove(full)
+                        res = None
+                    except OSError as exc:
+                        raise RuntimeError(f"Cannot revert {path}: {exc}") from exc
+                    reverted.append(path)
+                    continue
+                if res.returncode == 0:
+                    reverted.append(path)
+        violations = scope_violations([p for p in changed if p not in reverted])
+        passed = not violations
+    data = {
+        "passed": passed,
+        "modified_files": changed,
+        "violations": violations,
+        "reverted": reverted,
+    }
+    return data
+
+
 @cli.command(name="verify-scope")
 @click.option(
     "--spec-file",
@@ -326,81 +404,10 @@ def verify_scope_gate(ctx, spec_file, worktree, auto_revert, issue):
 
     Emits {"passed", "modified_files", "violations"}.
     """
-    from dev_tools.services import scope_gate
-
     try:
-        with open(spec_file, encoding="utf-8") as handle:
-            spec_text = handle.read()
-        changed = _worktree_changed_files(worktree)
-        forbidden_norm = {
-            entry.strip().lower().lstrip("./")
-            for entry in _spec_backtick_paths(spec_text, "forbidden files", "forbidden")
-        }
-        allowed_norm = {
-            os.path.normpath(entry).lower()
-            for entry in _spec_backtick_paths(spec_text, "allowed files", "allowed")
-        }
-
-        def scope_violations(paths):
-            _, _, disallowed = scope_gate.check_scope(
-                paths, spec_text, root=worktree, issue=issue
-            )
-            return sorted(
-                path
-                for path in paths
-                if os.path.normpath(path).lower() not in allowed_norm
-                and (
-                    path in disallowed
-                    or any(
-                        path.lower() == norm or path.lower().endswith("/" + norm)
-                        for norm in forbidden_norm
-                    )
-                )
-            )
-
-        violations = scope_violations(changed)
-        passed = not violations
-        reverted = []
-        if auto_revert and violations:
-            for path in violations:
-                full = os.path.join(worktree, path)
-                if os.path.isdir(full):
-                    continue
-                if os.path.isfile(full):
-                    tracked = run_command(
-                        [
-                            "git",
-                            "-C",
-                            worktree,
-                            "ls-files",
-                            "--error-unmatch",
-                            "--",
-                            path,
-                        ],
-                        check=False,
-                    )
-                    if tracked.returncode == 0:
-                        res = run_command(
-                            ["git", "-C", worktree, "checkout", "--", path], check=False
-                        )
-                    else:
-                        try:
-                            os.remove(full)
-                            res = None
-                        except OSError:
-                            continue
-                        reverted.append(path)
-                        continue
-                    if res.returncode == 0:
-                        reverted.append(path)
-            violations = scope_violations([p for p in changed if p not in reverted])
-            passed = not violations
-        data = {
-            "passed": passed,
-            "modified_files": changed,
-            "violations": violations,
-            "reverted": reverted,
-        }
+        data = verify_worktree_scope(spec_file, worktree, auto_revert, issue)
+        passed = data["passed"]
+        violations = data["violations"]
         if not ctx.obj["JSON"]:
             if passed:
                 click.echo("✅ scope check passed")

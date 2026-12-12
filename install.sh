@@ -139,9 +139,9 @@ echo "BoomTick installation complete!"
 
 echo "Running post-installation diagnostics..."
 if [ -n "$VENV_PATH" ]; then
-    "$VENV_PATH/bin/td" doctor
+    "$VENV_PATH/bin/python" -m dev_tools.maintenance doctor
 else
-    td doctor
+    python3 -m dev_tools.maintenance doctor
 fi
 
 if command -v pnpm >/dev/null 2>&1; then

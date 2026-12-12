@@ -26,7 +26,7 @@ describe('Workflow Installer Command', () => {
   it('should generate workflow templates in dry-run mode', () => {
     const output = execFileSync(
       pythonBin(),
-      ['-c', 'import sys; from dev_tools.cli import main; sys.exit(main())', 'agent', 'install-workflows', '--target', tmpDir, '--dry-run'],
+      ['-m', 'dev_tools.maintenance', 'install-workflows', '--target', tmpDir, '--dry-run'],
       { encoding: 'utf-8', env: { ...process.env, PYTHONPATH: cliDir } },
     );
     expect(output).toContain('DRY-RUN');

@@ -16,5 +16,5 @@ runs:
           echo "::error::Invalid PR_NUMBER: must be numeric."
           exit 1
         fi
-        td gh audit-pr "$PR_NUMBER" --fetch --audit --submit --execute
+        python3 -m dev_tools.maintenance audit-pr "$PR_NUMBER" --fetch --audit --submit --execute
       shell: bash

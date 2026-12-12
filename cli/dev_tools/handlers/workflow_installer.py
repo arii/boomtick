@@ -22,7 +22,7 @@ jobs:
       - name: Install BoomTick CLI
         run: pip install boomtick-cli
       - name: Read PR Patch
-        run: td gh pr-diff ${{ github.event.pull_request.number }}
+        run: python3 -m dev_tools.maintenance pr-diff ${{ github.event.pull_request.number }}
 """,
     "agent-audit.yml": """name: Agent Audit
 
@@ -39,7 +39,7 @@ jobs:
       - name: Install BoomTick CLI
         run: pip install boomtick-cli
       - name: Audit worktree
-        run: td audit-code --worktree .
+        run: python3 -m dev_tools.maintenance audit-code --worktree .
 """,
 }
 

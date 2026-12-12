@@ -44,7 +44,7 @@ A Model Context Protocol (MCP) server designed to empower AI agents with structu
 pnpm --filter @arii/boomtick-mcp run build
 
 # Register boomtick-mcp across installed agent hosts automatically
-td mcp install --execute
+python3 -m dev_tools.maintenance install-mcp --execute
 ```
 
 ### Manual Configuration via MCP Client (e.g. Claude Desktop, Cursor)

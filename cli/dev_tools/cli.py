@@ -14,7 +14,7 @@ from dev_tools.commands import (
     mcp_repo,
     ops,
     sessions,
-    workflows,
+    flat,
 )
 from dev_tools.commands.core import (
     LazyOrchestrator,
@@ -25,6 +25,24 @@ from dev_tools.commands.core import (
     out,
 )
 from dev_tools.commands.gates_audit import _prune_walk_dirs
+
+_PUBLIC = (
+    flat.read_repo_context,
+    flat.read_issue,
+    flat.read_pr,
+    flat.search_context,
+    flat.validate_spec,
+    flat.start_issue,
+    flat.issue_status,
+    flat.check_issue,
+    flat.diff_ux,
+    flat.review_issue,
+    flat.submit_issue,
+    ops.schema_cmd,
+)
+cli.commands.clear()
+for command in _PUBLIC:
+    cli.add_command(command)
 
 __all__ = [
     "LazyOrchestrator",

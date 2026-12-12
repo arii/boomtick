@@ -97,7 +97,7 @@ def doctor(ctx):
 @click.option("--base", default=None, help="Base branch for merge simulation")
 @click.pass_context
 def preflight(ctx, base):
-    """Run local preflight checks: td doctor, typecheck, linting, overlap detection, and merge simulation.
+    """Run local preflight checks: doctor, typecheck, linting, overlap detection, and merge simulation.
 
     Repo-aware: typecheck/lint are skipped when package.json lacks those scripts,
     the AST audit is skipped when no configured audit_check_dirs exist in this

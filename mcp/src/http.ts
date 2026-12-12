@@ -1,8 +1,5 @@
 #!/usr/bin/env node
 import { BoomtickMCPServer } from "./mcp/server.js";
-import { initializeConfig } from "./config.js";
-
-initializeConfig();
 
 process.env.MCP_TRANSPORT = "http";
 

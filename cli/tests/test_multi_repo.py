@@ -2,9 +2,7 @@
 
 import json
 import pytest
-from click.testing import CliRunner
 
-from dev_tools.cli import cli
 from dev_tools.multi_repo import (
     discover_ecosystem_repos,
     get_repo_summary,
@@ -122,34 +120,6 @@ def test_exec_in_repos_fail_fast(temp_ecosystem):
     assert len(res["results"]) == 1
 
 
-def test_cli_multi_repo_list():
-    runner = CliRunner()
-    res = runner.invoke(cli, ["multi-repo", "list"])
-    assert res.exit_code == 0
-    data = json.loads(res.output)
-    assert data["status"] == "success"
-    assert "repos" in data
-    assert data["total"] >= 1
-
-
-def test_cli_multi_repo_status():
-    runner = CliRunner()
-    res = runner.invoke(cli, ["multi-repo", "status"])
-    assert res.exit_code == 0
-    data = json.loads(res.output)
-    assert data["status"] == "success"
-    assert len(data["repos"]) >= 1
-
-
-def test_cli_multi_repo_exec():
-    runner = CliRunner()
-    res = runner.invoke(cli, ["multi-repo", "exec", "echo test-multi-exec"])
-    assert res.exit_code == 0
-    data = json.loads(res.output)
-    assert data["status"] == "success"
-    assert data["total_passed"] >= 1
-
-
 class _FakeLabel:
     def __init__(self, name):
         self.name = name
@@ -238,11 +208,3 @@ def test_verify_partner_deep_agents_reports_assignment(tmp_path):
     missing = report["arii/missing"]
     assert missing["reachable"] is False
     assert missing["healthy"] is False
-
-
-def test_verify_fleet_cli_registered():
-    runner = CliRunner()
-    result = runner.invoke(cli, ["agent", "verify-fleet", "--help"])
-    assert result.exit_code == 0, result.output
-    assert "--repos" in result.output
-    assert "--json" in result.output

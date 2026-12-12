@@ -15,7 +15,10 @@ import sys
 import urllib.request
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from playwright.sync_api import ViewportSize
 
 DEFAULT_GRID_BASE = "http://browser:4444"
 UNREACHABLE = "BROWSER_UNREACHABLE"
@@ -148,7 +151,7 @@ def capture_dom_and_visual_snapshot(
     target_url: str,
     output_dir: Path,
     baseline_png: Path | None = None,
-    viewport: dict[str, int] | None = None,
+    viewport: ViewportSize | None = None,
     *,
     save_dom: bool = False,
     isolated_context: bool = False,
@@ -156,7 +159,7 @@ def capture_dom_and_visual_snapshot(
 ) -> VisualDiffResult:
     """Capture DOM metrics + viewport screenshot via a grid session."""
     grid_base = get_grid_base()
-    vp = viewport or {"width": 1280, "height": 800}
+    vp: ViewportSize = viewport or {"width": 1280, "height": 800}
     output_dir.mkdir(parents=True, exist_ok=True)
     candidate_png = output_dir / "candidate_viewport.png"
     dom_path = output_dir / "document.html" if save_dom else None

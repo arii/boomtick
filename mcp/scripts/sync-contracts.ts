@@ -219,7 +219,7 @@ async function syncContracts() {
   console.log(`Regenerating cli-schema.json...`);
   const cliDir = path.join(rootDir, 'cli');
   const existingPythonPath = process.env.PYTHONPATH || '';
-  const newPythonPath = existingPythonPath ? `${existingPythonPath}${path.delimiter}${cliDir}` : cliDir;
+  const newPythonPath = existingPythonPath ? `${cliDir}${path.delimiter}${existingPythonPath}` : cliDir;
   execFileSync('python3', ['-m', 'dev_tools.schema_gen'], {
     cwd: rootDir,
     stdio: 'inherit',

@@ -27,9 +27,9 @@ run_td() {
 }
 run_td --help > /dev/null
 run_td --json schema | "$venv/bin/python" -c 'import json,sys; assert json.load(sys.stdin)["status"] == "success"'
-# validate-issue exits 1 for an invalid spec; any other failure is an error.
+# validate-spec exits 1 for an invalid spec; any other failure is an error.
 rc=0
-out="$(run_td --json validate-issue --file spec.md --repo-root "$work")" || rc=$?
-[ "$rc" -eq 1 ] || { echo "validate-issue exited $rc, expected 1" >&2; exit 1; }
+out="$(run_td --json validate-spec spec.md)" || rc=$?
+[ "$rc" -eq 1 ] || { echo "validate-spec exited $rc, expected 1" >&2; exit 1; }
 echo "$out" | "$venv/bin/python" -c 'import json,sys; assert json.load(sys.stdin)["valid"] is False'
 echo "td clean-install smoke passed"

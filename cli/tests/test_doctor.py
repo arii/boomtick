@@ -4,7 +4,7 @@ import os
 from unittest.mock import patch
 from click.testing import CliRunner
 
-from dev_tools.cli import cli
+from dev_tools.maintenance import maintenance
 from dev_tools.orchestrator import Orchestrator
 
 
@@ -61,7 +61,7 @@ def test_doctor_check_invalid_app_id():
 def test_doctor_cli_command():
     """Test running the td doctor CLI command via click runner."""
     runner = CliRunner()
-    result = runner.invoke(cli, ["doctor"])
+    result = runner.invoke(maintenance, ["doctor"])
     assert result.exit_code == 0
     assert "status" in result.output or "Doctor" in result.output
 

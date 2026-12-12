@@ -101,7 +101,7 @@ After refactoring any file (under either Part 1 or Part 2), you must run the ver
 source .venv/bin/activate
 
 # 2. Verify pinned runtime dependencies and configuration via td
-td doctor
+python3 -m dev_tools.maintenance doctor
 
 # 3. Verify validation schemas pipeline
 pnpm run verify:schemas
