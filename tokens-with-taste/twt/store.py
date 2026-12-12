@@ -50,6 +50,11 @@ class Store:
                 model TEXT NOT NULL, success INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS task_outcomes_task ON task_outcomes(task);
             CREATE TABLE IF NOT EXISTS trace_reservations (id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS daily_reservations (
+                day TEXT NOT NULL, trace_id TEXT NOT NULL, cost REAL NOT NULL,
+                PRIMARY KEY(day, trace_id));
+            CREATE INDEX IF NOT EXISTS daily_reservations_trace
+                ON daily_reservations(trace_id);
             CREATE TABLE IF NOT EXISTS openai_reservations (
                 day TEXT NOT NULL, trace_id TEXT NOT NULL, cost REAL NOT NULL,
                 attempts INTEGER NOT NULL, PRIMARY KEY(day, trace_id));
@@ -179,6 +184,9 @@ class Store:
         with self.db:
             self.db.execute("DELETE FROM trace_reservations WHERE id=?", (trace_id,))
             self.db.execute(
+                "DELETE FROM daily_reservations WHERE trace_id=?", (trace_id,)
+            )
+            self.db.execute(
                 "DELETE FROM openai_reservations WHERE trace_id=?", (trace_id,)
             )
             self.db.execute("DELETE FROM session_spend WHERE trace_id=?", (trace_id,))
@@ -191,9 +199,25 @@ class Store:
             )
         )
 
-    def reserve_attempt(self, trace_id, bound, *, session, session_cap, openai):
+    def reserve_attempt(
+        self,
+        trace_id,
+        bound,
+        *,
+        session,
+        session_cap,
+        openai,
+        daily_cap=None,
+        daily_day=None,
+    ):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            if daily_cap is not None and (
+                bound is None
+                or not math.isfinite(bound)
+                or math.fsum((self.daily_committed(daily_day), bound)) > daily_cap
+            ):
+                return "daily", None
             if session:
                 spent = self.session_spend(session)
                 if (
@@ -215,6 +239,13 @@ class Store:
                     ON CONFLICT(day, trace_id) DO UPDATE SET
                         cost = cost + excluded.cost, attempts = attempts + 1""",
                     (day, trace_id, bound),
+                )
+            if daily_cap is not None:
+                self.db.execute(
+                    """INSERT INTO daily_reservations VALUES (?, ?, ?)
+                    ON CONFLICT(day, trace_id) DO UPDATE SET
+                        cost = cost + excluded.cost""",
+                    (daily_day, trace_id, bound),
                 )
             if session and bound:
                 self.db.execute(
@@ -241,6 +272,9 @@ class Store:
                 "DELETE FROM trace_reservations WHERE id=?", (trace["trace_id"],)
             )
             self._add_daily_spend(trace["timestamp"], trace["attempts"])
+            self.db.execute(
+                "DELETE FROM daily_reservations WHERE trace_id=?", (trace["trace_id"],)
+            )
             self._add_openai_spend(
                 trace["trace_id"], trace["timestamp"], trace["attempts"]
             )
@@ -414,10 +448,10 @@ class Store:
                 self._add_daily_spend(timestamp, json.loads(data)["attempts"])
 
     def _add_daily_spend(self, timestamp, attempts):
-        day = timestamp[:10]
         for attempt in attempts:
             if not attempt["called"]:
                 continue
+            day = attempt.get("daily_day") or timestamp[:10]
             cost = attempt["cost_usd"]
             if cost is None and attempt.get("cost_basis") == "upper_bound":
                 cost = attempt.get("cost_upper_bound_usd")
@@ -493,6 +527,16 @@ class Store:
                 (task,),
             )
         }
+
+    def daily_committed(self, day):
+        return math.fsum(
+            cost
+            for (cost,) in self.db.execute(
+                "SELECT cost FROM daily_spend WHERE day=? UNION ALL "
+                "SELECT cost FROM daily_reservations WHERE day=?",
+                (day, day),
+            )
+        )
 
     def spend_today(self, free_providers=()):
         """Count each dispatched attempt; unbounded spend exhausts any budget."""

@@ -1345,3 +1345,54 @@ def test_factory_receipt_outcomes_rank_only_the_matching_task(store, monkeypatch
                 assert (await call("factory:review"))[0] == "groq"
 
     asyncio.run(scenario())
+
+
+def test_daily_cap_reserves_across_gateway_instances(store, monkeypatch):
+    monkeypatch.setenv("TWT_DAILY_BUDGET_USD", "5.00")
+    config = setup(store, monkeypatch, count=1, input_price=0, output_price=1)
+    calls = []
+
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def respond(req):
+            tokens = json.loads(req.content)["max_tokens"]
+            calls.append(tokens)
+            if tokens == 3:
+                entered.set()
+                await release.wait()
+            return httpx.Response(200, json=reply(completion=tokens))
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as upstream:
+            first = Gateway(store, upstream, config)
+            payload = {**REQUEST, "max_tokens": 2}
+            settled = await first.complete(payload, "standard", None)
+            assert settled[1] == 200 and store.spend_today() == 2
+            pending = asyncio.create_task(
+                first.complete({**payload, "max_tokens": 3}, "standard", None)
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                reopened = Store(store.path)
+                other = Gateway(reopened, upstream, config)
+                denied = await other.complete(
+                    {**payload, "max_tokens": 1}, "standard", None
+                )
+                assert (
+                    denied[1] == 503 and "daily budget" in denied[0]["error"]["message"]
+                )
+                assert reopened.spend_today() == 2
+            finally:
+                release.set()
+                accepted = await pending
+            assert accepted[1] == 200
+            assert reopened.spend_today() == 5
+            denied = await other.complete(
+                {**payload, "max_tokens": 1}, "standard", None
+            )
+            assert denied[1] == 503 and "daily budget" in denied[0]["error"]["message"]
+
+    asyncio.run(scenario())
+    assert calls == [2, 3]

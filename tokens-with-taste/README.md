@@ -183,12 +183,15 @@ and providers become eligible again when their deadlines pass. Run one server/wo
 A short lock protects the budget/cooldown check and RPM slot reservation;
 upstream HTTP calls run concurrently outside that lock.
 
-Optional `TWT_DAILY_BUDGET_USD` is a finite nonnegative number. Once recorded
-UTC-day spend reaches it, `route:strong` returns HTTP 402 (`daily cap reached`)
-when the cap blocks a paid candidate. Other routes skip paid candidates while
-free models remain eligible. Paid models with unknown prices are skipped when a budget is
-configured. This is a **pre-check**, not a reservation or billing hard cap:
-in-flight requests can cross the threshold, and external usage is not visible.
+Optional `TWT_DAILY_BUDGET_USD` is a finite nonnegative number. Before each paid
+dispatch, TwT atomically reserves its worst-case cost against that UTC day's
+settled spend and open reservations. A paid attempt that does not fit or
+cannot be bounded is not sent. Strong and coding routes return HTTP 402 when
+no candidate fits the daily budget; other routes skip blocked candidates.
+Free models remain eligible. Settlement replaces the reservation with actual
+cost or retains the bound if usage is unknown. Open reservations survive
+restarts and count against their admission day. Usage outside this gateway
+is not visible.
 OpenAI has a separate hard **$4.00** ceiling per America/Los_Angeles day.
 Before each gateway-routed OpenAI attempt, TwT reserves its worst-case cost
 against that ceiling, including unsettled attempts. Settlement replaces the
