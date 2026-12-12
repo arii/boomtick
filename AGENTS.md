@@ -94,9 +94,9 @@ Config path: `~/.cursor/mcp.json` or `.cursor/mcp.json`
 
 ## 4. Commands
 
-- `pnpm test` — root Vitest suite, ProofLoop tests, then the MCP and workflows package suites
+- `pnpm test`: root Vitest suite, ProofLoop tests, then the MCP and workflows package suites
 - `pnpm run test:python` — Python (pytest) suite
-- `python3 -m dev_tools.maintenance preflight` — pre-PR checks: doctor, type-check (MCP, workflows, root `tsc`), lint, overlap, merge simulation (no tests)
+- `python3 -m dev_tools.maintenance preflight`: doctor, type-check (MCP, workflows, root `tsc`), lint, overlap, merge simulation (no tests)
 - `pnpm run lint` — eslint, oxlint, package lint, Python lint/format and fallow
 - `pnpm run type-check` and `pnpm run type-check:ts` — TypeScript type checks
 
@@ -116,7 +116,7 @@ Config path: `~/.cursor/mcp.json` or `.cursor/mcp.json`
 - `mcp` — MCP server source
 - `cli` — Python CLI source
 - `tokens-with-taste` — standalone Python 3.11+ LLM gateway and token/cost audit package
-- `workflows` — constrained LangGraph.js workflows behind the standalone workflow runner
+- `workflows`: constrained LangGraph.js workflows behind the standalone workflow runner
 - `proofloop` — ProofLoop extension, harness and tests
 - `lib`, `scripts` — TypeScript review/impact-analysis code and helper scripts
 - `src` — review runner (`src/reviewers`)
