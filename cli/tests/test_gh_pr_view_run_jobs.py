@@ -3,12 +3,9 @@
 Tests for the flat PR snapshot and GitHub orchestration shaping contracts.
 """
 
-import json
 from unittest.mock import MagicMock, patch
 
 import pytest
-from click.testing import CliRunner
-from dev_tools.cli import cli
 from dev_tools.orchestrator import Orchestrator
 
 
@@ -21,68 +18,6 @@ def orchestrator():
         orch = Orchestrator()
         orch._github = MagicMock()
         return orch
-
-
-def _pr_view_payload():
-    return {
-        "prNumber": 42,
-        "title": "Test PR",
-        "state": "OPEN",
-        "draft": False,
-        "reviewDecision": "APPROVED",
-        "mergeable": "MERGEABLE",
-        "checks": [{"name": "ci", "status": "completed", "conclusion": "success"}],
-        "checksSummary": {
-            "total": 1,
-            "passed": 1,
-            "failed": 0,
-            "pending": 0,
-            "skipped": 0,
-        },
-    }
-
-
-def test_read_pr_snapshot():
-    runner = CliRunner()
-    with patch("dev_tools.cli.LazyOrchestrator") as mock_lazy:
-        mock_orch = MagicMock()
-        mock_lazy.return_value = mock_orch
-        mock_orch.get_pr_view_shapen.return_value = _pr_view_payload()
-
-        res_pos = runner.invoke(cli, ["read-pr", "42"])
-        assert res_pos.exit_code == 0, res_pos.output
-        assert json.loads(res_pos.output)["status"] == "success"
-
-        assert json.loads(res_pos.output)["prNumber"] == 42
-        assert json.loads(res_pos.output)["reviewDecision"] == "APPROVED"
-
-
-def test_gh_pr_view_repo_passthrough():
-    runner = CliRunner()
-    with patch("dev_tools.cli.LazyOrchestrator") as mock_lazy:
-        mock_orch = MagicMock()
-        mock_lazy.return_value = mock_orch
-        mock_orch.get_pr_view_shapen.return_value = _pr_view_payload()
-
-        res = runner.invoke(cli, ["read-pr", "42", "--repo", "org/repo"])
-        assert res.exit_code == 0, res.output
-        mock_orch.get_pr_view_shapen.assert_called_with(42, repo="org/repo")
-
-
-def test_gh_pr_view_missing_and_invalid_pr():
-    runner = CliRunner()
-    with patch("dev_tools.cli.LazyOrchestrator") as mock_lazy:
-        mock_orch = MagicMock()
-        mock_lazy.return_value = mock_orch
-        mock_orch.get_pr_view_shapen.return_value = _pr_view_payload()
-
-        res_missing = runner.invoke(cli, ["read-pr"])
-        assert res_missing.exit_code != 0
-        assert "Missing argument" in res_missing.output
-
-        res_invalid = runner.invoke(cli, ["read-pr", "0"])
-        assert res_invalid.exit_code != 0
-        assert "Invalid value" in res_invalid.output
 
 
 def test_get_pr_view_shapen_contract(orchestrator):

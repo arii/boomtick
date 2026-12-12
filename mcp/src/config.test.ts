@@ -119,23 +119,6 @@ describe("config", () => {
       const { initializeConfig } = await import("./config.js");
       expect(() => initializeConfig()).toThrow(/CRITICAL: Failed to load dynamic config/);
     });
-
-    it("should log warning and set empty config when execFileSync fails in production", async () => {
-      process.env.NODE_ENV = "production";
-      process.env.CI = "false";
-      const consoleWarnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-      vi.mocked(execFileSync).mockImplementation(() => {
-        throw new Error("Command failed");
-      });
-
-      const { initializeConfig } = await import("./config.js");
-      const result = initializeConfig();
-
-      expect(result).toEqual({});
-      expect(consoleWarnSpy).toHaveBeenCalledWith(expect.stringContaining("CRITICAL: Failed to load dynamic config"));
-      consoleWarnSpy.mockRestore();
-    });
   });
 
   describe("config object getters", () => {

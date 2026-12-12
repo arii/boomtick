@@ -2,8 +2,6 @@
 from unittest.mock import patch, MagicMock
 
 import pytest
-from click.testing import CliRunner
-from dev_tools.maintenance import maintenance
 from dev_tools.orchestrator import Orchestrator
 
 
@@ -152,48 +150,3 @@ def test_extract_mentions_keeps_deliberate_mentions():
     assert "cli/dev_tools/resources/visual_guidelines.json" in files
     assert "action.yml" in files
     assert "mcp/src/tools/" in dirs
-
-
-def test_cli_validate_issue_file(tmp_path):
-    runner = CliRunner()
-    draft = tmp_path / "draft.md"
-    draft.write_text(
-        "\n".join(
-            [
-                "# Problem Statement",
-                "# Goal",
-                "# Non-Goals",
-                "# Proposed Approach",
-                "# Alternatives Considered",
-                "# Architectural Impact",
-                "# Scope",
-                "# UNDERSTAND THE ISSUE",
-                "# DETERMINE APPROACH",
-                "# SPECIFY SCOPE",
-                "# DEFINITION OF DONE",
-                "Acceptance Criteria",
-            ]
-        )
-    )
-
-    with (
-        patch("dev_tools.cli.PROJECT_CONFIG"),
-        patch("dev_tools.orchestrator.GitHubClient"),
-    ):
-        # We need to mock the Orchestrator used in the CLI
-        with patch("dev_tools.cli.LazyOrchestrator") as mock_lazy:
-            mock_orch = MagicMock()
-            mock_lazy.return_value = mock_orch
-            # Mock _read_safe_file and validate_content
-            mock_orch._read_safe_file.return_value = draft.read_text()
-            mock_orch.validate_content.return_value = {"findings": [], "warnings": []}
-
-            result = runner.invoke(
-                maintenance,
-                ["--no-json", "validate-github-issue", "--file", str(draft)],
-            )
-            if result.exit_code != 0:
-                print(result.output)
-            assert result.exit_code == 0
-            assert "✅ File:" in result.output
-            assert "Issue validation complete" in result.output

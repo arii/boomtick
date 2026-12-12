@@ -45,6 +45,10 @@ it("validates standard issue Markdown and rejects missing scope over MCP stdio",
   const client = new Client({ name: "td-gates-integration", version: "1" });
   try {
     execFileSync("git", ["init", "--quiet", repo]);
+    await writeFile(join(repo, "project_config.json"), JSON.stringify({
+      github_repo: "arii/boomtick",
+      vite_base_path: "/",
+    }));
     const file = join(repo, "issue.md");
     await writeFile(join(repo, "index.html"), "<h1>Example</h1>");
     const standard = [

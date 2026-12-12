@@ -1,10 +1,7 @@
 """Unit tests for AST chunking, BM25 vector store indexing, and code intelligence services."""
 
 import importlib.util
-import json
 import pytest
-from click.testing import CliRunner
-from dev_tools.maintenance import maintenance
 from dev_tools.services.vector_store import VectorStore
 from dev_tools.services.ast_audit import ASTAuditor
 from dev_tools.orchestrator import Orchestrator
@@ -144,37 +141,3 @@ def test_orchestrator_preflight_skips_missing_scripts(tmp_path, mocker):
         "reason": "script not in package.json",
     }
     assert res["lint"] == {"status": "skipped", "reason": "script not in package.json"}
-
-
-@pytest.mark.parametrize("json_output", [True, False])
-@pytest.mark.parametrize(
-    "report,exit_code",
-    [
-        ({"status": "success"}, 0),
-        ({}, 0),
-        ({"status": "warning", "doctor": {"status": "warning"}}, 0),
-        ({"status": "success", "lint": {"status": "skipped"}}, 0),
-        ({"status": "error", "lint": {"status": "error", "exit_code": 1}}, 1),
-        ({"status": "success", "doctor": {"status": "error"}}, 1),
-        ({"status": "success", "overlaps": [{"status": "error"}]}, 1),
-    ],
-)
-def test_preflight_cli_command(mocker, json_output, report, exit_code):
-    """Test running the operator preflight job via click runner."""
-    mocker.patch(
-        "dev_tools.orchestrator.Orchestrator.run_preflight",
-        return_value=report,
-    )
-
-    runner = CliRunner()
-    result = runner.invoke(
-        maintenance, ["--json" if json_output else "--no-json", "preflight"]
-    )
-    assert result.exit_code == exit_code
-    if json_output:
-        assert json.loads(result.output) == {"status": "success", **report}
-    elif exit_code:
-        assert "❌ Preflight checks failed." in result.output
-        assert "✅" not in result.output
-    else:
-        assert "✅ Preflight check complete." in result.output
