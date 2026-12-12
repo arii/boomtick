@@ -543,7 +543,7 @@ def review_issue(ctx, issue, spec_file, session_id, max_cost_usd):
 @click.option("--approve-push", is_flag=True)
 @click.pass_context
 def submit_issue(ctx, issue, title, base, approve_push):
-    """Submit a clean managed issue head as a draft pull request."""
+    """Submit a clean managed issue head as a pull request."""
     if not approve_push:
         raise click.ClickException("Explicit --approve-push is required.")
     number, tree = issue_worktree(issue)
@@ -595,7 +595,7 @@ def submit_issue(ctx, issue, title, base, approve_push):
                         root,
                         title,
                         base=base,
-                        draft=True,
+                        draft=False,
                         repo=checkpoint["repository"],
                         issue_text=snapshot["title"] + "\n" + snapshot["body"],
                         issue=number,

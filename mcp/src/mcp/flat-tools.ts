@@ -55,7 +55,7 @@ export const flatTools = {
     specFile: text.optional(), sessionId: text, maxCostUsd: z.number().min(0),
   }), (p) => ["review-issue", ...issueNumber(p.issue), ...option("--spec-file", p.specFile),
     "--session-id", p.sessionId, "--max-cost-usd", String(p.maxCostUsd)]),
-  submit_issue: operation("Submit a clean issue head as a draft pull request after explicit approval.", issueInput.extend({
+  submit_issue: operation("Submit a clean issue head as a pull request after explicit approval.", issueInput.extend({
     title: text, base: text, approvePush: z.literal(true),
   }), (p) => ["submit-issue", ...issueNumber(p.issue), "--title", p.title, "--base", p.base, "--approve-push"]),
 };
