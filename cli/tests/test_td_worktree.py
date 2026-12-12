@@ -3,10 +3,11 @@
 
 import json
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-
 from dev_tools.cli import cli
 from dev_tools.services import worktrees as wt
 
@@ -261,6 +262,9 @@ def test_fast_forward_main_ref_refuses_diverged(tmp_path, origin_repo):
 
 
 def test_cli_create_issue(origin_repo, monkeypatch):
+    origin_url = "https://github.com/example/checkpoint.git"
+    _git(["config", f"url.{origin_repo.as_uri()}.insteadOf", origin_url], origin_repo)
+    _git(["remote", "set-url", "origin", origin_url], origin_repo)
     monkeypatch.chdir(origin_repo)
     runner = CliRunner()
     created = runner.invoke(
@@ -282,6 +286,33 @@ def test_cli_create_issue(origin_repo, monkeypatch):
     assert evidence["branch"] == "agent/issue-99"
     assert evidence["head"] == payload["base_sha"]
     assert evidence["dirty"] is False
+    checkpoint = payload["checkpoint"]
+    assert evidence["checkpoint"] == checkpoint
+    assert checkpoint["repository"] == "example/checkpoint"
+    assert checkpoint["initial_head"] == evidence["head"]
+
+    tree = Path(payload["path"])
+    (tree / "README.md").write_text("saved work\n")
+    _git(["commit", "-qam", "progress"], tree)
+    (tree / "README.md").write_text("unsaved work\n")
+
+    def td(cwd, *args):
+        result = subprocess.run(
+            [sys.executable, "-m", "dev_tools.cli", "--json", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(result.stdout)
+
+    resumed = td(origin_repo, "start-issue", "99")
+    recovered = td(tree, "issue-status")
+    assert resumed["path"] == str(tree)
+    assert resumed["checkpoint"] == recovered["checkpoint"] == checkpoint
+    assert recovered["head"] == resumed["base_sha"] != checkpoint["initial_head"]
+    assert recovered["dirty"] is True
+    assert (tree / "README.md").read_text() == "unsaved work\n"
 
 
 @pytest.mark.parametrize("dirty", [False, True])

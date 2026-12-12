@@ -1,10 +1,10 @@
 """Flat issue operations for agents."""
 
 import json
-from pathlib import Path
 import os
 import re
 import subprocess
+from pathlib import Path
 
 import click
 
@@ -18,10 +18,9 @@ from dev_tools.commands import (
     sessions,
 )
 from dev_tools.commands.core import cli, err, out
-from dev_tools.services import local_sessions, worktrees
-from dev_tools.utils import run_command
 from dev_tools.config import get_config
-
+from dev_tools.services import issue_state, local_sessions, worktrees
+from dev_tools.utils import run_command
 
 ISSUE_BRANCH = re.compile(r"agent/issue-([1-9][0-9]*)")
 ISSUE_NUMBER = click.IntRange(min=1)
@@ -123,21 +122,30 @@ def validate_spec(ctx, file):
 @click.option("--repo", help="Local checkout root.")
 @click.pass_context
 def start_issue(ctx, issue, repo):
-    """Open or reuse the managed worktree for one issue."""
+    """Open or resume an issue worktree and save its initial checkpoint."""
     root = local_sessions.repo_root_for(repo) if repo else checkout()[1]
-    status = worktrees.create_for_issue(root, issue)
-    if status["deps_note"] == "pip install failed":
-        err(ctx, status["deps_note"], data=status)
-    out(ctx, f"Issue #{issue} worktree ready.", data={"issue": issue, **status})
+    try:
+        status, checkpoint = issue_state.start(root, issue)
+    except (issue_state.IssueStateError, worktrees.WorktreeError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    out(
+        ctx,
+        f"Issue #{issue} worktree ready.",
+        data={"issue": issue, **status, "checkpoint": checkpoint},
+    )
 
 
 @cli.command()
 @click.argument("issue", type=ISSUE_NUMBER, required=False)
 @click.pass_context
 def issue_status(ctx, issue):
-    """Report the worktree, branch, and current head of one issue."""
+    """Report an issue's saved checkpoint and live worktree state."""
     number, tree = issue_worktree(issue)
     root = tree["path"]
+    try:
+        checkpoint = issue_state.read_checkpoint(root, number)
+    except issue_state.IssueStateError as exc:
+        raise click.ClickException(str(exc)) from exc
     out(
         ctx,
         f"Worktree for issue #{number}.",
@@ -146,6 +154,7 @@ def issue_status(ctx, issue):
             **tree,
             "head": git(root, "rev-parse", "HEAD"),
             "dirty": bool(git(root, "status", "--porcelain")),
+            "checkpoint": checkpoint,
         },
     )
 
