@@ -80,7 +80,14 @@ MODEL_REFUSAL_STATUSES = (403,) + MODEL_UNAVAILABLE_STATUSES
 # catalog (hundreds of rows) when the provider refuses every model.
 CANDIDATE_ATTEMPTS_PER_PROVIDER = 5
 FACTORY_TASKS = ("factory:review", "factory:issue_brief", "factory:triage")
-FACTORY_FREE_POOLS = ("groq", "nvidia", "openrouter", "sambanova", "cloudflare")
+FACTORY_FREE_POOLS = (
+    "groq",
+    "nvidia",
+    "openrouter",
+    "sambanova",
+    "cloudflare",
+    "google",
+)
 FACTORY_PAID_POOLS = ("google", "nebius")
 ROUTE_TIERS = {
     "default": "strong",
@@ -837,11 +844,20 @@ class Gateway:
                 continue
             provider_cooldown = self.store.provider_cooldown(provider_id, current)
             for model in eligible_models(catalog, provider, body):
+                free = is_free_attempt(provider, model)
                 tier = 0
                 if factory_task:
-                    if model["free"] and provider_id in FACTORY_FREE_POOLS:
+                    prices = (model["input_price"], model["output_price"])
+                    if free and provider_id in FACTORY_FREE_POOLS:
                         tier = 0
-                    elif not model["free"] and provider_id in FACTORY_PAID_POOLS:
+                    elif (
+                        provider_id in FACTORY_PAID_POOLS
+                        and all(
+                            p is not None and math.isfinite(p) and p >= 0
+                            for p in prices
+                        )
+                        and any(p > 0 for p in prices)
+                    ):
                         tier = 1 + FACTORY_PAID_POOLS.index(provider_id)
                     else:
                         continue
@@ -866,7 +882,6 @@ class Gateway:
                 if blocked_until:
                     retry_at.append(blocked_until)
                     continue
-                free = is_free_attempt(provider, model)
                 bound = 0.0 if free else route_cost_bound(body, provider, model)
                 if (
                     not free
