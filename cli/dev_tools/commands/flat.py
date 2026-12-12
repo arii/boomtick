@@ -1,25 +1,32 @@
 """Flat issue operations for agents."""
 
+import hashlib
 import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import click
 
 from dev_tools.commands import (
-    ai_agent,
     gates_audit,
     gates_spec,
     gh_issue,
     gh_pr,
-    ops,
     sessions,
 )
 from dev_tools.commands.core import cli, err, out
 from dev_tools.config import get_config
-from dev_tools.services import issue_state, local_sessions, worktrees
+from dev_tools.services import (
+    issue_journal,
+    issue_spend,
+    issue_state,
+    local_sessions,
+    submit_pr,
+    worktrees,
+)
 from dev_tools.utils import run_command
 
 ISSUE_BRANCH = re.compile(r"agent/issue-([1-9][0-9]*)")
@@ -61,7 +68,76 @@ def approved_spec(root, issue, spec):
         raise click.ClickException(
             "Provide an approved spec file inside the issue worktree."
         )
+    git(
+        root,
+        "ls-files",
+        "--error-unmatch",
+        "--",
+        str(path.relative_to(Path(root).resolve())),
+    )
     return path
+
+
+def checkpoint_for(root, issue):
+    checkpoint = issue_state.read_checkpoint(root, issue)
+    if checkpoint is None:
+        raise issue_journal.JournalError("Run start-issue to initialize the issue.")
+    return checkpoint
+
+
+def exact_head(root, expected=None):
+    head = git(root, "rev-parse", "HEAD")
+    if (expected and head != expected) or git(root, "status", "--porcelain"):
+        raise issue_journal.JournalError(
+            "Worktree changed. Commit and check the exact HEAD."
+        )
+    return head
+
+
+def check_plan(root):
+    plan = Path(root, ".github/check-plan.json")
+    runner = Path(root, "scripts/check-plan.py")
+    if not plan.is_file() or not runner.is_file():
+        raise issue_journal.JournalError(
+            "No versioned local CI check plan in the worktree."
+        )
+    requirements = []
+    if Path(root, "cli/requirements-dev.txt").is_file():
+        requirements += ["-r", "cli/requirements-dev.txt", "-e", "./cli"]
+    if Path(root, "tokens-with-taste/pyproject.toml").is_file():
+        requirements += ["./tokens-with-taste[test]"]
+    venv = Path(root, ".td-issue/venv")
+    if requirements:
+        python = venv / "bin/python"
+        if not python.exists():
+            run_command([sys.executable, "-m", "venv", str(venv)], cwd=root)
+        run_command(
+            [
+                str(python),
+                "-m",
+                "pip",
+                "install",
+                *requirements,
+            ],
+            cwd=root,
+        )
+    if Path(root, "pnpm-lock.yaml").is_file():
+        run_command(["pnpm", "install", "--frozen-lockfile"], cwd=root)
+    env = {
+        **os.environ,
+        "PATH": str(venv / "bin") + os.pathsep + os.environ["PATH"],
+    }
+    return run_command([sys.executable, str(runner)], cwd=root, env=env)
+
+
+def require_receipts(journal, head, names):
+    receipts = journal["receipts"]
+    for name in names:
+        if receipts.get(name, {}).get("head") != head:
+            raise issue_journal.JournalError(
+                f"Missing or stale {name} receipt for {head}."
+            )
+    return receipts
 
 
 @cli.command()
@@ -126,12 +202,32 @@ def start_issue(ctx, issue, repo):
     root = local_sessions.repo_root_for(repo) if repo else checkout()[1]
     try:
         status, checkpoint = issue_state.start(root, issue)
-    except (issue_state.IssueStateError, worktrees.WorktreeError) as exc:
+        current = issue_journal.fetch_issue(root, checkpoint["repository"], issue)
+        with issue_journal.transaction(
+            status["path"], checkpoint, status["branch"], current=current
+        ) as (snapshot, _, _):
+            drift = {
+                key: {"snapshot": snapshot[key], "current": current[key]}
+                for key in ("revision", "body_sha256", "title")
+                if snapshot[key] != current[key]
+            }
+    except (
+        issue_journal.JournalError,
+        issue_state.IssueStateError,
+        worktrees.WorktreeError,
+    ) as exc:
         raise click.ClickException(str(exc)) from exc
     out(
         ctx,
-        f"Issue #{issue} worktree ready.",
-        data={"issue": issue, **status, "checkpoint": checkpoint},
+        f"Issue #{issue} worktree ready."
+        + (" Issue snapshot drift detected." if drift else ""),
+        data={
+            "issue": issue,
+            **status,
+            "checkpoint": checkpoint,
+            "snapshot": snapshot,
+            "drift": drift,
+        },
     )
 
 
@@ -143,18 +239,32 @@ def issue_status(ctx, issue):
     number, tree = issue_worktree(issue)
     root = tree["path"]
     try:
-        checkpoint = issue_state.read_checkpoint(root, number)
-    except issue_state.IssueStateError as exc:
-        raise click.ClickException(str(exc)) from exc
+        checkpoint = checkpoint_for(root, number)
+        head = git(root, "rev-parse", "HEAD")
+        dirty = bool(git(root, "status", "--porcelain"))
+        with issue_journal.transaction(root, checkpoint, tree["branch"]) as (
+            _,
+            journal,
+            _,
+        ):
+            receipts = {
+                name: {**receipt, "current": not dirty and receipt["head"] == head}
+                for name, receipt in journal["receipts"].items()
+            }
+            submission = journal["submission"]
+    except (issue_journal.JournalError, issue_state.IssueStateError) as exc:
+        err(ctx, str(exc))
     out(
         ctx,
         f"Worktree for issue #{number}.",
         data={
             "issue": number,
             **tree,
-            "head": git(root, "rev-parse", "HEAD"),
-            "dirty": bool(git(root, "status", "--porcelain")),
+            "head": head,
+            "dirty": dirty,
             "checkpoint": checkpoint,
+            "receipts": receipts,
+            "submission": submission,
         },
     )
 
@@ -164,32 +274,59 @@ def issue_status(ctx, issue):
 @click.option("--spec-file", type=click.Path(dir_okay=False))
 @click.pass_context
 def check_issue(ctx, issue, spec_file):
-    """Run preflight, audit, and scope gates in the managed issue worktree."""
+    """Run the worktree's local CI commands, audit, and scope gates."""
     number, tree = issue_worktree(issue)
     root = tree["path"]
     approved = approved_spec(root, number, spec_file)
-    previous = os.getcwd()
     try:
-        os.chdir(root)
-        checks = {
-            "preflight": ctx.obj["ORCHESTRATOR"].run_preflight(
-                base_branch=get_config().base_branch_name
-            )
-        }
-    finally:
-        os.chdir(previous)
-    if ops._preflight_has_errors(checks["preflight"]):
-        err(ctx, "Preflight failed.", data={"checks": checks})
-    checks["audit"] = gates_audit.audit_code(root)
-    if checks["audit"]["passed"] is not True:
-        err(ctx, "Audit failed.", data={"checks": checks})
-    checks["scope"] = gates_spec.verify_worktree_scope(approved, root, False, number)
-    if checks["scope"]["passed"] is not True:
-        err(ctx, "Scope check failed.", data={"checks": checks})
+        checkpoint = checkpoint_for(root, number)
+        head = exact_head(root)
+        with issue_spend.account(checkpoint["repository"], number) as (ledger, _):
+            ledger.reconcile()
+            ledger.spent()
+            with issue_journal.transaction(root, checkpoint, tree["branch"]) as (
+                _,
+                journal,
+                path,
+            ):
+                for name in ("check", "scope"):
+                    journal["receipts"].pop(name, None)
+                issue_journal.write_json(path, journal)
+                spec_digest = hashlib.sha256(approved.read_bytes()).hexdigest()
+                checks = {
+                    "plan": check_plan(root),
+                    "audit": gates_audit.audit_code(root),
+                }
+                if checks["audit"]["passed"] is not True:
+                    err(ctx, "Audit failed.", data={"checks": checks})
+                checks["scope"] = gates_spec.verify_worktree_scope(
+                    approved, root, False, number
+                )
+                if checks["scope"]["passed"] is not True:
+                    err(ctx, "Scope check failed.", data={"checks": checks})
+                exact_head(root, head)
+                if hashlib.sha256(approved.read_bytes()).hexdigest() != spec_digest:
+                    raise issue_journal.JournalError(
+                        "Spec changed during issue checks."
+                    )
+                evidence = {"head": head, "spec_sha256": spec_digest}
+                journal["receipts"].update(
+                    check={**evidence, "audit": checks["audit"]},
+                    scope={**evidence, "scope": checks["scope"]},
+                )
+                issue_journal.write_json(path, journal)
+    except (issue_journal.JournalError, issue_state.IssueStateError) as exc:
+        err(ctx, str(exc))
     out(
         ctx,
         "Issue checks passed.",
-        data={"passed": True, "issue": number, "worktree": root, "checks": checks},
+        data={
+            "passed": True,
+            "issue": number,
+            "head": head,
+            "worktree": root,
+            "checks": checks,
+        },
     )
 
 
@@ -210,29 +347,105 @@ def diff_ux(ctx, base, head, routes):
 @click.option("--max-cost-usd", type=click.FloatRange(min=0), required=True)
 @click.pass_context
 def review_issue(ctx, issue, spec_file, session_id, max_cost_usd):
-    """Review the exact issue head using the existing bounded workflow."""
+    """Review and record settled evidence for the exact, locally checked head."""
     number, tree = issue_worktree(issue)
     root = tree["path"]
     approved = approved_spec(root, number, spec_file)
-    request = {
-        "workflow": "verify_and_review",
-        "parameters": {
-            "head": git(root, "rev-parse", "HEAD"),
-            "worktree": root,
-            "specFile": os.path.relpath(approved, root),
-            "sessionId": session_id,
-            "maxCostUsd": max_cost_usd,
-        },
-    }
-    result = subprocess.run(
-        ["boomtick-mcp", "--workflow"],
-        input=json.dumps(request),
-        text=True,
-        check=False,
-        cwd=root,
-        env={**os.environ, "BOOMTICK_REPO_PATH": checkout()[1]},
-    )
-    ctx.exit(result.returncode)
+    try:
+        checkpoint = checkpoint_for(root, number)
+        head = exact_head(root)
+        digest = hashlib.sha256(approved.read_bytes()).hexdigest()
+        with issue_spend.account(checkpoint["repository"], number) as (ledger, lock):
+            ledger.reconcile()
+            with issue_journal.transaction(root, checkpoint, tree["branch"]) as (
+                _,
+                journal,
+                path,
+            ):
+                receipts = require_receipts(journal, head, ("check", "scope"))
+                if receipts["scope"]["spec_sha256"] != digest:
+                    raise issue_journal.JournalError(
+                        "Check the approved specification before review."
+                    )
+                journal["receipts"].pop("review", None)
+                issue_journal.write_json(path, journal)
+            if not os.environ.get("TWT_UDS"):
+                raise issue_journal.JournalError(
+                    "Set TWT_UDS to the gateway socket for issue accounting."
+                )
+            trace_file = ledger.reserve(session_id, max_cost_usd)
+            request = {
+                "workflow": "verify_and_review",
+                "parameters": {
+                    "head": head,
+                    "worktree": root,
+                    "specFile": os.path.relpath(approved, root),
+                    "sessionId": session_id,
+                    "maxCostUsd": max_cost_usd,
+                    "reservationTrace": str(trace_file),
+                },
+            }
+            result = subprocess.run(
+                ["boomtick-mcp", "--workflow"],
+                input=json.dumps(request),
+                capture_output=True,
+                text=True,
+                check=False,
+                cwd=root,
+                pass_fds=(lock,),
+                env={
+                    **os.environ,
+                    "BOOMTICK_REPO_PATH": checkout()[1],
+                    "BOOMTICK_ISSUE_TRACE_FILE": str(trace_file),
+                    "TWT_BASE_URL": "http://localhost/v1",
+                },
+            )
+            settled = ledger.reconcile()
+            try:
+                reply = json.loads(result.stdout)
+            except ValueError as exc:
+                raise issue_journal.JournalError(
+                    "Issue review workflow returned no valid receipt."
+                ) from exc
+            if result.returncode or reply.get("status") != "success":
+                raise issue_journal.JournalError(
+                    reply.get("error") or "Issue review workflow failed."
+                )
+            evidence = reply["result"]
+            review = evidence["review"]
+            traces = {row["traceId"] for row in review["receipts"]}
+            if (
+                not traces
+                or not settled
+                or traces != {row["trace_id"] for row in settled["receipts"]}
+                or any(
+                    row["billing_status"] != "complete" for row in settled["receipts"]
+                )
+                or evidence["head"] != head
+                or evidence["specSha256"] != digest
+                or review.get("recommendation") == "Not Approved"
+            ):
+                raise issue_journal.JournalError(
+                    "Review did not produce passing, settled exact-head receipts."
+                )
+            exact_head(root, head)
+            with issue_journal.transaction(root, checkpoint, tree["branch"]) as (
+                _,
+                journal,
+                path,
+            ):
+                require_receipts(journal, head, ("check", "scope"))
+                journal["receipts"]["review"] = {
+                    "head": head,
+                    "spec_sha256": digest,
+                    "session_id": session_id,
+                    "cost_usd": settled["cost_usd"],
+                    "trace_ids": sorted(traces),
+                }
+                issue_journal.write_json(path, journal)
+    except (issue_journal.JournalError, issue_state.IssueStateError) as exc:
+        err(ctx, str(exc))
+    out(ctx, "Issue review recorded.", data=reply)
 
 
 @cli.command()
@@ -257,15 +470,57 @@ def submit_issue(ctx, issue, title, base, approve_push):
         raise click.ClickException(
             "Base must match the worktree project configuration."
         )
-    ctx.invoke(
-        ai_agent.submit_pr,
-        worktree=root,
-        title=title,
-        body="",
-        base=base,
-        draft=True,
-        issue_number=number,
-        repo=None,
-        skip_scope_check=False,
-        expected_branch=tree["branch"],
-    )
+    try:
+        checkpoint = checkpoint_for(root, number)
+        head = exact_head(root)
+        with issue_spend.account(checkpoint["repository"], number) as (ledger, _):
+            ledger.reconcile()
+            ledger.spent()
+            with issue_journal.transaction(root, checkpoint, tree["branch"]) as (
+                snapshot,
+                journal,
+                path,
+            ):
+                receipts = require_receipts(journal, head, ("check", "scope", "review"))
+                ledger.attest(receipts["review"])
+                if len({item["spec_sha256"] for item in receipts.values()}) != 1:
+                    raise issue_journal.JournalError(
+                        "Receipts do not attest the same specification."
+                    )
+                submission = journal["submission"]
+                if submission is not None and submission["base"] != base:
+                    raise issue_journal.JournalError(
+                        "Issue submission already targets another base."
+                    )
+                if (
+                    submission is None
+                    or submission["head"] != head
+                    or not submission.get("url")
+                ):
+                    journal["submission"] = {
+                        "head": head,
+                        "branch": tree["branch"],
+                        "base": base,
+                    }
+                    issue_journal.write_json(path, journal)
+                    result = submit_pr.submit(
+                        root,
+                        title,
+                        base=base,
+                        draft=True,
+                        repo=checkpoint["repository"],
+                        issue_text=snapshot["title"] + "\n" + snapshot["body"],
+                        issue=number,
+                        expected_branch=tree["branch"],
+                        expected_head=head,
+                    )
+                    journal["submission"].update(url=result["url"])
+                    issue_journal.write_json(path, journal)
+                submission = journal["submission"]
+    except (
+        issue_journal.JournalError,
+        issue_state.IssueStateError,
+        submit_pr.SubmitError,
+    ) as exc:
+        err(ctx, str(exc))
+    out(ctx, f"PR submitted: {submission['url']}.", data=submission)

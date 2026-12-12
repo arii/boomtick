@@ -1233,3 +1233,61 @@ def test_cloudflare_dropped_parts_are_recorded_and_fallback_gets_the_original(
     assert sent["groq.test"]["messages"] == request["messages"]
     first = store.trace(headers["X-Trace-Id"])["attempts"][0]
     assert first["content_conversion"]["dropped_parts"] == 1
+
+
+@pytest.mark.parametrize(
+    "disabled, expected",
+    [
+        ("", "groq"),
+        ("groq,nvidia,openrouter,sambanova,cloudflare", "google"),
+        ("groq,nvidia,openrouter,sambanova,cloudflare,google", "nebius"),
+    ],
+)
+def test_factory_route_uses_catalog_free_then_google_then_nebius(
+    store, monkeypatch, disabled, expected
+):
+    pool = [
+        "nebius",
+        "google",
+        "groq",
+        "nvidia",
+        "openrouter",
+        "sambanova",
+        "cloudflare",
+    ]
+    config = setup(
+        store,
+        monkeypatch,
+        count=len(pool),
+        provider_ids=pool,
+        max_output_tokens=128,
+        input_price=0.000001,
+        output_price=0.000002,
+    )
+    for provider in pool[2:]:
+        model = next(model for model in store.models() if model["provider"] == provider)
+        store.replace_models(
+            provider, [{**model, "free": True, "input_price": 0, "output_price": 0}]
+        )
+    monkeypatch.setenv("TWT_DISABLED_PROVIDERS", disabled)
+    called = []
+
+    def complete(req):
+        called.append(req.url.host)
+        return httpx.Response(200, json=reply())
+
+    _, status, headers = run(
+        store,
+        config,
+        complete,
+        {
+            **REQUEST,
+            "model": "route:coding",
+            "routing_decision": "factory:review",
+            "max_tokens": 32,
+        },
+        session="factory-route",
+    )
+    assert status == 200
+    assert headers["X-Provider-Used"] == expected
+    assert called == [expected + ".test"]

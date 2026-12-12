@@ -21,6 +21,7 @@ const common = z.object({
 });
 const repoName = z.string().regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/);
 const reviewInput = common.extend({
+  reservationTrace: z.string().min(1),
   specFile: z.string().min(1).describe("Path to the approved scope spec relative to the target worktree."),
   ux: z.object({
     baseUrl: z.url(), headUrl: z.url(),
@@ -137,14 +138,21 @@ async function assertServedRevision(address: string, sha: string) {
 }
 
 async function verifyAndReview(input: z.infer<typeof reviewInput>, { root, head, step }: RunContext): Promise<FlowResult> {
+  if (input.reservationTrace !== process.env.BOOMTICK_ISSUE_TRACE_FILE) {
+    throw new Error("Issue review must be launched from td with an active spend reservation.");
+  }
   const { base, spec } = await step("pin_inputs", async () => ({
     base: await reviewBase(root, head), spec: await exactSpec(root, head, input.specFile),
   }));
-  const gates = await step("check_issue", async () => z.object({
-    passed: z.literal(true),
-    checks: z.object({ audit: z.unknown(), scope: z.unknown() }),
-  }).passthrough().parse(await td(root, ["check-issue", "--spec-file", spec.file], 600_000)));
-  const { audit, scope } = gates.checks;
+  const receipts = await step("check_issue_receipts", async () => {
+    const expected = z.object({ head: z.literal(head), current: z.literal(true), spec_sha256: z.literal(spec.sha256) });
+    return z.object({ receipts: z.object({
+      check: expected.extend({ audit: z.unknown() }),
+      scope: expected.extend({ scope: z.unknown() }),
+    }) }).parse(await td(root, ["issue-status"])).receipts;
+  });
+  const { audit } = receipts.check;
+  const { scope } = receipts.scope;
   const ux = input.ux;
   const uxDiff = ux ? await step("ux_diff", async () => {
     await Promise.all([assertServedRevision(ux.baseUrl, base), assertServedRevision(ux.headUrl, head)]);
@@ -159,7 +167,8 @@ async function verifyAndReview(input: z.infer<typeof reviewInput>, { root, head,
     const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
     const diff = await command(root, "git", [...args, base, head, "--"]);
     const files = (await command(root, "git", [...args, "--name-only", "-z", base, head, "--"])).split("\0").filter(Boolean);
-    return reviewPatch({ diff, files, sessionId: input.sessionId, maxCostUsd: input.maxCostUsd });
+    return reviewPatch({ diff, files, sessionId: input.sessionId, maxCostUsd: input.maxCostUsd,
+      reservationTrace: input.reservationTrace });
   });
   return {
     output: { base, specSha256: spec.sha256, audit, scope, uxDiff, review },
@@ -169,10 +178,12 @@ async function verifyAndReview(input: z.infer<typeof reviewInput>, { root, head,
 }
 
 async function extract<S extends z.ZodType>(input: Common, schema: S, name: string, instructions: string, context: unknown) {
-  const client = await connectTwt(input);
-  const call = await client.completeJson(twtJsonPayload({
+  const client = await connectTwt(input, "factory_task_routing");
+  const payload = { ...twtJsonPayload({
     name, schema: z.toJSONSchema(schema, { target: "draft-7" }),
-  }, JSON.stringify(context), instructions, { maxTokens: 1024, reasoningEffort: "none" }), input.maxCostUsd);
+  }, JSON.stringify(context), instructions, { maxTokens: 1024, reasoningEffort: "none" }),
+    routing_decision: "factory:extract" };
+  const call = await client.completeJson(payload, input.maxCostUsd);
   try {
     if (!call.content || call.finishReason === "length") throw new Error("Incomplete output.");
     return { payload: schema.parse(JSON.parse(call.content)), receipt: call.receipt };
@@ -299,7 +310,7 @@ function fixedWorkflow<T extends Common>(
 
 export function createFactoryWorkflows() {
   return [
-    fixedWorkflow("verify_and_review", "Audit, scope-check, optionally compare served revisions, and review the exact Git head under a TwT cap.", reviewInput, verifyAndReview),
+    fixedWorkflow("verify_and_review", "Verify local check receipts and review the exact Git head under an issue spend reservation.", reviewInput, verifyAndReview),
     fixedWorkflow("issue_brief", "Read a GitHub issue and local RAG context; extract a scoped checklist with a TwT receipt.", briefInput, issueBrief),
     fixedWorkflow("triage_to_issue", "Extract an issue payload and search GitHub for duplicates without creating an issue.", triageInput, triageToIssue),
   ];

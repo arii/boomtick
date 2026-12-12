@@ -1,8 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { expect, it } from "vitest";
@@ -43,39 +40,22 @@ async function workflow(client: Client, name: string, parameters: Record<string,
   }).parse(response.structuredContent);
 }
 
-it.skipIf(!live)("pins review to the tested commit and rejects unsafe spends or scope", async () => {
-  const repo = mkdtempSync(join(tmpdir(), "factory-review-"));
-  const cap = 0.05;
-  try {
-    git(repo, "init", "-b", "main", "-q");
-    const commit = (msg: string) => git(repo, "-c", "user.name=Integration", "-c", "user.email=integration@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", msg);
-    writeFileSync(join(repo, "scope.md"), "## Allowed files\n\n- `allowed.txt`\n");
-    writeFileSync(join(repo, "denied.md"), "## Forbidden files\n\n- `allowed.txt`\n");
-    git(repo, "add", "scope.md", "denied.md");
-    commit("Scope fixture");
-    const base = git(repo, "rev-parse", "HEAD");
-    git(repo, "update-ref", "refs/remotes/origin/main", base);
-    writeFileSync(join(repo, "allowed.txt"), "A warehouse robot sorts blue cartons.\n");
-    git(repo, "add", "allowed.txt");
-    commit("Document carton sorting");
-    const head = git(repo, "rev-parse", "HEAD");
-    const params = { head, specFile: "scope.md", sessionId: "factory-review-" + randomUUID(), maxCostUsd: cap };
-    await withMcp(repo, async (client) => {
-      const wrongHead = await workflow(client, "verify_and_review", { ...params, head: base });
-      expect(wrongHead.error).toContain("exact HEAD");
-      const rejectedScope = await workflow(client, "verify_and_review", { ...params, specFile: "denied.md" });
-      expect(rejectedScope.error).toContain("verify_scope");
-      const rejectedBudget = await workflow(client, "verify_and_review", { ...params, maxCostUsd: 0 });
-      expect(rejectedBudget.error).toContain("no chunks sent");
-      const response = await workflow(client, "verify_and_review", params);
-      expect(response.status, response.error ?? "").toBe("success");
-      expect(response.result).toMatchObject({ head, base, sessionId: params.sessionId, maxCostUsd: cap });
-      const review = z.object({ receipts: z.array(paidReceipt).min(1), quotedTotalUsd: z.number().max(cap) }).parse(response.result?.review);
-      console.info("Live review", { head, ...review });
-    });
-  } finally {
-    rmSync(repo, { force: true, recursive: true });
-  }
+it.skipIf(!live)("records a settled review receipt on a checked managed issue head", () => {
+  const root = process.env.BOOMTICK_LIVE_FACTORY_WORKTREE;
+  if (!root) throw new Error("Set BOOMTICK_LIVE_FACTORY_WORKTREE to a managed issue worktree with current check and scope receipts.");
+  const spec = process.env.BOOMTICK_LIVE_FACTORY_SPEC;
+  const td = (...args: string[]) => JSON.parse(execFileSync("td", ["--json", ...args], {
+    cwd: root, encoding: "utf8", timeout: 220_000,
+  }));
+  const head = git(root, "rev-parse", "HEAD");
+  const response = td("review-issue", "--session-id", "factory-review-" + randomUUID(),
+    "--max-cost-usd", "0.05", ...(spec ? ["--spec-file", spec] : []));
+  expect(response.status).toBe("success");
+  expect(response.result.head).toBe(head);
+  const review = z.object({ receipts: z.array(paidReceipt).min(1), quotedTotalUsd: z.number().max(0.05) }).parse(response.result.review);
+  expect(td("issue-status").receipts.review).toMatchObject({
+    head, current: true, trace_ids: review.receipts.map(({ traceId }) => traceId).sort(),
+  });
 }, 240_000);
 
 it.skipIf(!live)("reads a live issue and produces a deduplicated draft over the same MCP contract", async () => {

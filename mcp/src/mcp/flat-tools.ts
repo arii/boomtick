@@ -43,15 +43,15 @@ export const flatTools = {
     ["validate-spec", "--", p.file]),
   start_issue: operation("Open or reuse the managed worktree for one issue.", z.strictObject({ issue, repo }), (p) =>
     ["start-issue", String(p.issue), "--repo", localRepo(p.repo)]),
-  issue_status: operation("Read a managed issue worktree's branch and current head.", issueInput, (p) =>
+  issue_status: operation("Read an issue worktree's head, receipt status, and saved submission.", issueInput, (p) =>
     ["issue-status", ...issueNumber(p.issue)]),
-  check_issue: operation("Run preflight, audit, and scope gates in a managed issue worktree.", issueInput.extend({
+  check_issue: operation("Run the shared local CI plan, audit, and scope gates in a managed issue worktree.", issueInput.extend({
     specFile: text.optional(),
   }), (p) => ["check-issue", ...issueNumber(p.issue), ...option("--spec-file", p.specFile)]),
   diff_ux: operation("Compare two served revisions on the supplied routes.", z.strictObject({
     baseUrl: z.url(), headUrl: z.url(), routes: z.array(text).min(1),
   }), (p) => ["diff-ux", "--base", p.baseUrl, "--head", p.headUrl, "--routes", p.routes.join(",")]),
-  review_issue: operation("Review a pinned issue head under an explicit TwT cap.", issueInput.extend({
+  review_issue: operation("Review a checked issue head under a durable issue budget.", issueInput.extend({
     specFile: text.optional(), sessionId: text, maxCostUsd: z.number().min(0),
   }), (p) => ["review-issue", ...issueNumber(p.issue), ...option("--spec-file", p.specFile),
     "--session-id", p.sessionId, "--max-cost-usd", String(p.maxCostUsd)]),

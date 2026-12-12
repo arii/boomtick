@@ -78,6 +78,8 @@ MODEL_REFUSAL_STATUSES = (403,) + MODEL_UNAVAILABLE_STATUSES
 # same provider, bounded so one request cannot walk a whole
 # catalog (hundreds of rows) when the provider refuses every model.
 CANDIDATE_ATTEMPTS_PER_PROVIDER = 5
+FACTORY_FREE_POOLS = ("groq", "nvidia", "openrouter", "sambanova", "cloudflare")
+FACTORY_PAID_POOLS = ("google", "nebius")
 ROUTE_TIERS = {
     "default": "strong",
     "route:default": "strong",
@@ -810,6 +812,10 @@ class Gateway:
         current = self.cooldown_time()
         best = None
         best_rank = None
+        factory_task = body.get("routing_decision") in (
+            "factory:review",
+            "factory:extract",
+        )
         paid_available = (
             budget is None or self.store.spend_today(self.free_providers) < budget
         )
@@ -833,6 +839,14 @@ class Gateway:
                 continue
             provider_cooldown = self.store.provider_cooldown(provider_id, current)
             for model in eligible_models(catalog, provider, body):
+                tier = 0
+                if factory_task:
+                    if model["free"] and provider_id in FACTORY_FREE_POOLS:
+                        tier = 0
+                    elif not model["free"] and provider_id in FACTORY_PAID_POOLS:
+                        tier = 1 + FACTORY_PAID_POOLS.index(provider_id)
+                    else:
+                        continue
                 key = (provider_id, model["id"])
                 tpm = model.get("tpm")
                 if tpm is not None and size > tpm:
@@ -864,7 +878,7 @@ class Gateway:
                             ceiling_blocked = True
                             continue
                 price, input_price, model_id = model_rank(model)
-                rank = (price, input_price, provider_order, model_id)
+                rank = (tier, price, input_price, provider_order, model_id)
                 if best_rank is None or rank < best_rank:
                     best, best_rank = (provider, model), rank
         return best, paid_block, ceiling_blocked, min(retry_at, default=None)
@@ -1636,7 +1650,12 @@ def create_app(store=None, client=None, configuration=None):
         return {
             "object": "list",
             # Clients that need a hard spend bound check this before sending X-Max-Cost-Usd.
-            "features": ["request_cost_ceiling", "task_routing", "coding_cost_quote"],
+            "features": [
+                "request_cost_ceiling",
+                "task_routing",
+                "coding_cost_quote",
+                "factory_task_routing",
+            ],
             "data": [
                 {
                     "id": f"{m['provider']}/{m['id']}",

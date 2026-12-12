@@ -266,6 +266,23 @@ def test_cli_create_issue(origin_repo, monkeypatch):
     _git(["config", f"url.{origin_repo.as_uri()}.insteadOf", origin_url], origin_repo)
     _git(["remote", "set-url", "origin", origin_url], origin_repo)
     monkeypatch.chdir(origin_repo)
+    commands = origin_repo.parent / "bin"
+    commands.mkdir()
+    gh = commands / "gh"
+    issue_json = commands / "issue.json"
+    gh.write_text(
+        '#!/bin/sh\n[ "$*" = "api repos/example/checkpoint/issues/99" ] || exit 2\ncat "$(dirname "$0")/issue.json"\n'
+    )
+    gh.chmod(0o755)
+    issue_data = {
+        "number": 99,
+        "title": "Resume test",
+        "body": "Pinned scope",
+        "updated_at": "2026-12-12T00:00:00Z",
+        "repository_url": "https://api.github.com/repos/example/checkpoint",
+    }
+    issue_json.write_text(json.dumps(issue_data))
+    monkeypatch.setenv("PATH", str(commands), prepend=":")
     runner = CliRunner()
     created = runner.invoke(
         cli,
@@ -306,13 +323,236 @@ def test_cli_create_issue(origin_repo, monkeypatch):
         )
         return json.loads(result.stdout)
 
+    checklist = tree / ".td-issue" / "checklist.md"
+    checklist.write_text("- [x] Keep work across restart\n")
+    issue_data.update(body="New scope", updated_at="2026-12-12T01:00:00Z")
+    issue_json.write_text(json.dumps(issue_data))
     resumed = td(origin_repo, "start-issue", "99")
+    assert set(resumed["drift"]) == {"revision", "body_sha256"}
+    assert resumed["snapshot"] == payload["snapshot"]
+    assert checklist.read_text() == "- [x] Keep work across restart\n"
     recovered = td(tree, "issue-status")
     assert resumed["path"] == str(tree)
     assert resumed["checkpoint"] == recovered["checkpoint"] == checkpoint
     assert recovered["head"] == resumed["base_sha"] != checkpoint["initial_head"]
     assert recovered["dirty"] is True
     assert (tree / "README.md").read_text() == "unsaved work\n"
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(origin_repo.parent / "state"))
+    (tree / "project_config.json").write_text(
+        json.dumps(
+            {
+                "github_repo": "example/checkpoint",
+                "vite_base_path": "/",
+                "base_branch": "main",
+            }
+        )
+    )
+    spec = tree / "scope.md"
+    spec.write_text("## Allowed files\n\n- " + chr(96) + "README.md" + chr(96) + "\n")
+    source = Path(__file__).resolve().parents[2]
+    (tree / "scripts").mkdir()
+    (tree / "scripts/check-plan.py").write_bytes(
+        (source / "scripts/check-plan.py").read_bytes()
+    )
+    (tree / ".github").mkdir()
+    (tree / ".github/check-plan.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "commands": {
+                    "verify": [
+                        [sys.executable, "-c", "print('integration CI plan executed')"]
+                    ]
+                },
+                "ci_only": {},
+            }
+        )
+    )
+    _git(
+        [
+            "add",
+            "project_config.json",
+            "scope.md",
+            "scripts/check-plan.py",
+            ".github/check-plan.json",
+        ],
+        tree,
+    )
+    _git(["commit", "-qam", "add check plan and spec"], tree)
+    # Keep the worktree's check-plan fixture out of the feature diff under scope.
+    _git(["update-ref", "refs/remotes/origin/main", "HEAD"], tree)
+    checked = td(tree, "check-issue", "--spec-file", "scope.md")
+    assert (
+        checked["checks"]["plan"]
+        == "[verify] "
+        + sys.executable
+        + " -c print('integration CI plan executed')\nintegration CI plan executed"
+    )
+
+    def refused(*args):
+        result = subprocess.run(
+            [sys.executable, "-m", "dev_tools.cli", "--json", *args],
+            cwd=tree,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1, result.stdout + result.stderr
+        return json.loads(result.stdout)["message"]
+
+    ledger = origin_repo.parent / "state/boomtick/issue-spend/example/checkpoint/99"
+    ledger.mkdir(parents=True, exist_ok=True)
+    trace = "7a43aa9b-cd41-4a79-9744-5745343aef69"
+    (ledger / "pending.traces").write_text(trace + "\n")
+    account = ledger / "account.json"
+    account.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "repository": "example/checkpoint",
+                "issue": 99,
+                "pending": {
+                    "session": "prior",
+                    "reserved_usd": "5",
+                    "file": "pending.traces",
+                },
+                "history": [],
+            }
+        )
+    )
+    curl = commands / "curl"
+    curl.write_text('#!/bin/sh\ncat "$(dirname "$0")/receipt.json"\n')
+    curl.chmod(0o755)
+    monkeypatch.setenv("TWT_UDS", "fixture.sock")
+    receipt_path = commands / "receipt.json"
+    receipt_path.write_text('{"receipts":[]}')
+    submit_args = (
+        "submit-issue",
+        "--title",
+        "Integration",
+        "--base",
+        "main",
+        "--approve-push",
+    )
+    assert "Missing TwT receipt " + trace in refused(*submit_args)
+    receipt_path.write_text(
+        json.dumps(
+            {
+                "receipts": [
+                    {
+                        "trace_id": trace,
+                        "session_id": "prior",
+                        "billing_status": "unknown_paid_attempt",
+                        "cost_complete": False,
+                        "upstream_attempts": 1,
+                    }
+                ]
+            }
+        )
+    )
+    review_args = (
+        "review-issue",
+        "--spec-file",
+        "scope.md",
+        "--session-id",
+        "retry",
+        "--max-cost-usd",
+        "0",
+    )
+    assert "Unsettled TwT receipt " + trace in refused(*review_args)
+    receipt_path.write_text(
+        json.dumps(
+            {
+                "receipts": [
+                    {
+                        "trace_id": trace,
+                        "session_id": "prior",
+                        "billing_status": "complete",
+                        "cost_complete": True,
+                        "cost_usd": 5,
+                        "upstream_attempts": 1,
+                    }
+                ]
+            }
+        )
+    )
+    assert "Issue budget insufficient" in refused(*review_args)
+    assert json.loads(account.read_text())["history"][0]["cost_usd"] == "5"
+    _git(["commit", "--allow-empty", "-qm", "advance HEAD"], tree)
+    assert "Missing or stale check receipt" in refused(*submit_args)
+
+    (tree / "README.md").write_text("checked submission\n")
+    _git(["commit", "-qam", "Implement checked change"], tree)
+    checked = td(tree, "check-issue", "--spec-file", "scope.md")
+    review_trace = "f220b612-e147-4890-9dfb-f9f945d241eb"
+    mcp = commands / "boomtick-mcp"
+    mcp.write_text(
+        "#!" + sys.executable + "\n"
+        """import json, sys
+from pathlib import Path
+p = json.load(sys.stdin)["parameters"]
+fixture = Path(__file__).parent
+trace = "f220b612-e147-4890-9dfb-f9f945d241eb"
+Path(p["reservationTrace"]).write_text(trace + "\\n")
+(fixture / "receipt.json").write_text(json.dumps({"receipts": [{
+    "trace_id": trace, "session_id": p["sessionId"], "billing_status": "complete",
+    "cost_complete": True, "cost_usd": 0, "upstream_attempts": 1,
+}]}))
+print(json.dumps({"status": "success", "result": {
+    "head": p["head"], "specSha256": __import__("hashlib").sha256(Path(p["specFile"]).read_bytes()).hexdigest(),
+    "review": {"recommendation": "Review Required", "receipts": [{"traceId": trace}]},
+}}))
+"""
+    )
+    mcp.chmod(0o755)
+    monkeypatch.setenv("XDG_STATE_HOME", str(origin_repo.parent / "second-state"))
+    td(tree, *review_args)
+    assert td(tree, "issue-status")["receipts"]["review"]["trace_ids"] == [review_trace]
+    gh.write_text(
+        "#!/bin/sh\n"
+        'case "$1 $2" in\n'
+        '  "pr list") cat "$(dirname "$0")/prs.json";;\n'
+        '  "pr create") printf "%s\\n" "https://github.com/example/checkpoint/pull/7"; '
+        '     echo create >> "$(dirname "$0")/pr-calls";;\n'
+        "  *) exit 2;;\n"
+        "esac\n"
+    )
+    (commands / "prs.json").write_text("[]")
+    submitted = td(tree, *submit_args)
+    assert submitted["head"] == checked["head"]
+    assert submitted["url"] == "https://github.com/example/checkpoint/pull/7"
+    # Simulate interruption after GitHub created the PR but before saving its URL.
+    journal_path = tree / ".td-issue/journal.json"
+    journal = json.loads(journal_path.read_text())
+    del journal["submission"]["url"]
+    journal_path.write_text(json.dumps(journal))
+    (commands / "prs.json").write_text(
+        json.dumps(
+            [
+                {
+                    "url": submitted["url"],
+                    "isCrossRepository": False,
+                    "state": "OPEN",
+                    "baseRefName": "main",
+                }
+            ]
+        )
+    )
+    assert td(tree, *submit_args)["url"] == submitted["url"]
+    assert (commands / "pr-calls").read_text().splitlines() == ["create"]
+
+    journal_path.rename(journal_path.with_suffix(".saved"))
+    journal_path.symlink_to(journal_path.with_suffix(".saved"))
+    result = subprocess.run(
+        [sys.executable, "-m", "dev_tools.cli", "--json", "issue-status"],
+        cwd=tree,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "Issue state files must not be symlinks." in result.stdout
 
 
 @pytest.mark.parametrize("dirty", [False, True])

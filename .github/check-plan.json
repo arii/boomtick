@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "commands": {
+    "dependencies": [
+      [
+        "pnpm",
+        "exec",
+        "depcruise",
+        "--config",
+        ".dependency-cruiser.config.mjs",
+        "src"
+      ],
+      [
+        "pnpm",
+        "exec",
+        "tsx",
+        "scripts/check-runtime-files.mjs"
+      ]
+    ],
+    "workflow-lint": [
+      ["actionlint", "-ignore", "constant expression .* in condition", "-ignore", "unknown Webhook event \"dependabot_alert\""]
+    ],
+    "typescript": [
+      [
+        "pnpm",
+        "--filter",
+        "@arii/boomtick-mcp",
+        "run",
+        "lint"
+      ],
+      [
+        "pnpm",
+        "--filter",
+        "@arii/boomtick-mcp",
+        "run",
+        "type-check"
+      ],
+      [
+        "pnpm",
+        "--filter",
+        "@arii/boomtick-workflows",
+        "run",
+        "lint"
+      ],
+      [
+        "pnpm",
+        "run",
+        "type-check:ts"
+      ]
+    ],
+    "python": [
+      [
+        "pnpm",
+        "run",
+        "lint:python"
+      ],
+      [
+        "pnpm",
+        "run",
+        "type-check:python"
+      ],
+      [
+        "pnpm",
+        "run",
+        "lint:format"
+      ]
+    ],
+    "duplication": [
+      [
+        "pnpm",
+        "exec",
+        "jscpd",
+        "."
+      ]
+    ],
+    "fallow": [
+      [
+        "pnpm",
+        "run",
+        "audit:fallow"
+      ]
+    ],
+    "slop": [
+      [
+        "python3",
+        ".agents/scripts/audit-ai-slop.py"
+      ]
+    ],
+    "mcp": [
+      [
+        "pnpm",
+        "--filter",
+        "@arii/boomtick-mcp",
+        "run",
+        "test",
+        "src/mcp/http.test.ts",
+        "src/lib/session_manager.roundtrip.test.ts"
+      ]
+    ],
+    "workflows": [
+      [
+        "pnpm",
+        "--filter",
+        "@arii/boomtick-workflows",
+        "run",
+        "test",
+        "src/gateway.test.ts"
+      ]
+    ],
+    "cli": [
+      [
+        "pnpm",
+        "run",
+        "test:python"
+      ]
+    ],
+    "tokens-with-taste": [
+      ["python3", "-m", "pytest", "-v", "tokens-with-taste/tests"]
+    ]
+  },
+  "ci_only": {
+    "release-version-safety": "Requires the GitHub event base/head and release tags.",
+    "changes": "Requires the workflow event diff and job outputs.",
+    "unit-tests": "Existing nonblocking unit suite; not local acceptance.",
+    "impact-analysis": "Requires GitHub credentials, image and deployment services.",
+    "validate-and-analyze": "Requires GitHub credentials and deployment services."
+  }
+}
