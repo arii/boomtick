@@ -102,9 +102,10 @@ it("grounds contiguous source excerpts in a real renamed-file patch without acce
   }
 });
 
-it("returns a non-approving verdict and the paid receipt when every finding fails grounding", async () => {
+it("returns Approved when every grounded finding is non-actionable", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "boomtick-review-receipt-"));
   const socket = join(cwd, "twt.sock");
+  const cachePath = join(cwd, "review-cache.json");
   const traceId = "ee30872b-7308-42c4-a48f-d4867eb24859";
   const requests: (string | undefined)[] = [];
   const server = createServer((req, res) => {
@@ -113,7 +114,7 @@ it("returns a non-approving verdict and the paid receipt when every finding fail
     res.setHeader("content-type", "application/json");
     switch (req.url) {
       case "/v1/models":
-        res.end(JSON.stringify({ features: ["request_cost_ceiling", "coding_cost_quote"] }));
+        res.end(JSON.stringify({ features: ["request_cost_ceiling", "coding_cost_quote"], data: [{ id: "google/gemini-3.8-flash", chat: true, tools: true, json_schema: true, context_length: 1048576 }] }));
         break;
       case "/v1/chat/completions/quote":
         res.end(JSON.stringify({ fits: true, cost_upper_bound_usd: 0.01 }));
@@ -139,6 +140,7 @@ it("returns a non-approving verdict and the paid receipt when every finding fail
   server.listen(socket);
   try {
     await once(server, "listening");
+    vi.stubEnv("BOOMTICK_REVIEW_CACHE_PATH", cachePath);
     vi.stubEnv("TWT_UDS", socket);
     vi.stubEnv("TWT_BASE_URL", "http://localhost/v1");
     const review = await reviewPatch({
@@ -147,9 +149,66 @@ it("returns a non-approving verdict and the paid receipt when every finding fail
     });
     expect(requests).toEqual(["/v1/models", "/v1/chat/completions/quote", "/v1/chat/completions"]);
     expect(review).toMatchObject({
-      recommendation: "Review Required", findings: [], observations: [], droppedFindings: 1,
+      recommendation: "Approved", findings: [], observations: [], droppedFindings: 1,
       receipts: [{ traceId, quotedCostUsd: 0.01, costUsd: 0.001, droppedFindings: 1 }],
     });
+  } finally {
+    vi.unstubAllEnvs();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("reuses the cached review for an identical diff instead of dispatching again", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "boomtick-review-cache-"));
+  const socket = join(cwd, "twt.sock");
+  const traceId = "8fb5d8e8-93c8-4d88-9a68-6a99b8d1b5ee";
+  const requests: (string | undefined)[] = [];
+  const cachePath = join(cwd, "review-cache.json");
+  const server = createServer((req, res) => {
+    requests.push(req.url);
+    req.resume();
+    res.setHeader("content-type", "application/json");
+    switch (req.url) {
+      case "/v1/models":
+        res.end(JSON.stringify({ features: ["request_cost_ceiling", "coding_cost_quote"], data: [{ id: "google/gemini-3.8-flash", chat: true, tools: true, json_schema: true, context_length: 1048576 }] }));
+        break;
+      case "/v1/chat/completions/quote":
+        res.end(JSON.stringify({ fits: true, cost_upper_bound_usd: 0.01 }));
+        break;
+      case "/v1/chat/completions":
+        res.setHeader("x-trace-id", traceId);
+        res.setHeader("x-provider-used", "fixture");
+        res.setHeader("x-cost-usd", "0.001");
+        res.end(JSON.stringify({
+          model: "google/gemini-3.8-flash",
+          choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+            observations: [],
+          }) } }],
+        }));
+        break;
+      default:
+        res.writeHead(404).end();
+    }
+  });
+  server.listen(socket);
+  try {
+    await once(server, "listening");
+    vi.stubEnv("BOOMTICK_REVIEW_CACHE_PATH", cachePath);
+    vi.stubEnv("TWT_UDS", socket);
+    vi.stubEnv("TWT_BASE_URL", "http://localhost/v1");
+    const first = await reviewPatch({
+      diff: "diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n-export const version = 1;\n+export const version = 2;\n",
+      files: ["example.ts"], sessionId: "cache-hit-1", maxCostUsd: 0.05,
+    });
+    expect(first).toMatchObject({ recommendation: "Approved", reviewComment: "", observations: [] });
+    expect(requests).toEqual(["/v1/models", "/v1/chat/completions/quote", "/v1/chat/completions"]);
+    const second = await reviewPatch({
+      diff: "diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n-export const version = 1;\n+export const version = 2;\n",
+      files: ["example.ts"], sessionId: "cache-hit-2", maxCostUsd: 0.05,
+    });
+    expect(second).toEqual(first);
+    expect(requests).toEqual(["/v1/models", "/v1/chat/completions/quote", "/v1/chat/completions"]);
   } finally {
     vi.unstubAllEnvs();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

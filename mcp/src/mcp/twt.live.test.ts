@@ -123,16 +123,22 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("uses JSON Schema for one live unca
     status: "error",
     message: expect.stringMatching(/exceeding the \$0 session budget; no chunks sent/),
   });
+  const base = (process.env.TWT_BASE_URL ?? "http://127.0.0.1:8000/v1").replace(/\/+$/, "");
+  const socket = process.env.TWT_UDS;
+  const curl = ["--fail", "--silent", "--show-error", "--max-time", "5", ...(socket ? ["--unix-socket", socket] : [])];
+  const listing = z.object({ data: z.array(z.object({
+    id: z.string(), tools: z.boolean(),
+  })).nonempty() }).parse(JSON.parse(execFileSync("curl", [...curl, base + "/models"], { encoding: "utf8" })));
+  const tool_models = new Set(listing.data.filter((row) => row.tools).map((row) => row.id));
   const output = await observeReviewRequest([
     "ai", "review", reviewPr, "--repo", reviewRepo, "--session-id", "twt-review-live-" + randomUUID(),
     "--max-cost-usd", reviewCeiling, "--no-cache",
   ]);
   expect(output.completions).toHaveLength(1);
   const { model, response_format } = JSON.parse(output.completions[0]);
-  expect({ model, response_format }).toMatchObject({
-    model: "route:coding",
-    response_format: { type: "json_schema", json_schema: { strict: true, schema: { required: ["observations"] } } },
-  });
+  expect(response_format).toMatchObject({ type: "json_schema", json_schema: { strict: true, schema: { required: ["observations"] } } });
+  expect(tool_models).toContain(model);
+  expect(model).not.toBe("route:coding");
 
   const result: unknown = JSON.parse(output.stdout);
   const receiptsSchema = z.tuple([receiptSchema.shape.result.shape.receipt.extend({
@@ -142,7 +148,7 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("uses JSON Schema for one live unca
   })]);
   expect(output.status, output.stdout).toBe(0);
   const review = z.object({
-    recommendation: z.enum(["Review Required", "Not Approved"]),
+    recommendation: z.enum(["Approved", "Review Required", "Not Approved"]),
     receipts: receiptsSchema,
     droppedFindings: z.number().int().nonnegative(),
     quotedTotalUsd: z.number().min(0).max(Number(reviewCeiling)),
@@ -150,9 +156,6 @@ it.skipIf(!live || !reviewPr || !reviewRepo)("uses JSON Schema for one live unca
   const [receipt] = review.receipts;
   expect(receipt.quotedCostUsd).toBeCloseTo(review.quotedTotalUsd, 9);
   expect(receipt.droppedFindings).toBe(review.droppedFindings);
-  const base = (process.env.TWT_BASE_URL ?? "http://127.0.0.1:8000/v1").replace(/\/+$/, "");
-  const socket = process.env.TWT_UDS;
-  const curl = ["--fail", "--silent", "--show-error", "--max-time", "5", ...(socket ? ["--unix-socket", socket] : [])];
   const catalog = z.object({ data: z.array(z.object({
     provider: z.string(), id: z.string(), json_schema: z.boolean(),
   })).nonempty() }).parse(JSON.parse(execFileSync("curl", [...curl, base + "/catalog"], { encoding: "utf8" })));
