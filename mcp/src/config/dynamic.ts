@@ -32,9 +32,11 @@ export function initializeConfig(targetCwd?: string): DynamicConfig {
     return cachedDynamicConfig;
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    throw new Error(
-      "CRITICAL: Failed to load dynamic config from Python CLI. Use the Python environment with the matching BoomTick CLI installed and start MCP in a configured checkout. Details: " + message,
+    cachedDynamicConfig = DynamicConfigSchema.parse({});
+    console.warn(
+      "WARN: Falling back to default MCP config because Python dynamic config could not be loaded. Details: " + message,
     );
+    return cachedDynamicConfig;
   }
 }
 

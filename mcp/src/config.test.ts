@@ -110,14 +110,19 @@ describe("config", () => {
       expect(execFileSync).toHaveBeenCalledTimes(1);
     });
 
-    it("should throw critical error when execFileSync fails in development or CI", async () => {
-      process.env.NODE_ENV = "development";
+    it("should fall back to default dynamic config when execFileSync fails", async () => {
       vi.mocked(execFileSync).mockImplementation(() => {
         throw new Error("Command failed");
       });
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
       const { initializeConfig } = await import("./config.js");
-      expect(() => initializeConfig()).toThrow(/CRITICAL: Failed to load dynamic config/);
+      const result = initializeConfig();
+
+      expect(result).toEqual({});
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Falling back to default MCP config because Python dynamic config could not be loaded."),
+      );
     });
   });
 
