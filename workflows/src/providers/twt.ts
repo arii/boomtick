@@ -58,13 +58,13 @@ function estimateRequestTokens(body: { messages: unknown[]; tools?: unknown[]; r
   return Math.ceil(chars / 4) + output;
 }
 
-function pickModel(models: z.infer<typeof modelListSchema>["data"], body: { messages: unknown[]; tools?: unknown[]; response_format?: unknown; max_tokens?: number; max_completion_tokens?: number }, requireJsonSchema: boolean) {
+export function pickModel(models: z.infer<typeof modelListSchema>["data"], body: { messages: unknown[]; tools?: unknown[]; response_format?: unknown; max_tokens?: number; max_completion_tokens?: number }, requireJsonSchema: boolean) {
   const requestTokens = estimateRequestTokens(body);
   const candidates = models.filter((model) =>
     model.chat !== false &&
     model.tools !== false &&
     (!requireJsonSchema || model.json_schema !== false) &&
-    (model.context_length ?? 0) >= requestTokens &&
+    (model.context_length === undefined || model.context_length >= requestTokens) &&
     !/nemotron/i.test(model.id)
   );
   if (!candidates.length) {

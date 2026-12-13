@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -65,8 +66,24 @@ type ReviewPatchResult = {
 };
 
 type ReviewCache = Record<string, ReviewPatchResult>;
+type ReviewCacheScope = { repo: string; branch: string };
 let reviewCachePath: string | null = null;
 let reviewCachePromise: Promise<ReviewCache> | null = null;
+
+function gitScopeValue(args: string[]) {
+  try {
+    return execFileSync("git", args, { encoding: "utf8" }).trim();
+  } catch {
+    return "";
+  }
+}
+
+function reviewCacheScope(): ReviewCacheScope {
+  return {
+    repo: gitScopeValue(["remote", "get-url", "origin"]) || gitScopeValue(["rev-parse", "--show-toplevel"]) || process.cwd(),
+    branch: gitScopeValue(["branch", "--show-current"]) || gitScopeValue(["rev-parse", "--short", "HEAD"]) || "HEAD",
+  };
+}
 
 async function loadReviewCache(): Promise<ReviewCache> {
   const currentPath = getReviewCachePath();
@@ -88,7 +105,7 @@ async function saveReviewCache(cache: ReviewCache): Promise<void> {
   reviewCachePromise = Promise.resolve(cache);
 }
 
-function reviewCacheKey(input: { diff: string; files: string[]; maxCostUsd: number; quoteOnly: boolean }): string {
+export function reviewCacheKey(input: { diff: string; files: string[]; maxCostUsd: number; quoteOnly: boolean; repo: string; branch: string }): string {
   return createHash("sha256").update(JSON.stringify(input)).digest("hex");
 }
 
@@ -201,7 +218,8 @@ function formatGroups(groups: FileChanges[]) {
 
 export async function reviewPatch(raw: unknown): Promise<ReviewPatchResult> {
   const { diff, files, sessionId, maxCostUsd, quoteOnly, reservationTrace } = reviewInput.parse(raw);
-  const cacheKey = reviewCacheKey({ diff, files, maxCostUsd, quoteOnly });
+  const scope = reviewCacheScope();
+  const cacheKey = reviewCacheKey({ diff, files, maxCostUsd, quoteOnly, ...scope });
   const cache = await loadReviewCache();
   if (!reservationTrace) {
     const cached = cache[cacheKey];
