@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { z } from "zod";
 import { connectTwt, twtCostCeilingSchema, twtJsonPayload, twtSessionIdSchema } from "../providers/twt.js";
 
@@ -20,13 +24,79 @@ const reviewOutput = z.object({
     excerpt: z.string().min(1),
     assessment: z.string().trim().min(1),
     severity: z.enum(["note", "warning", "error"]),
-  })).min(1).max(4),
+  })).min(0).max(4),
 });
 
 const responseSchema = {
   name: "record_review",
   schema: z.toJSONSchema(reviewOutput, { target: "draft-7" }),
 };
+
+function getReviewCachePath(): string {
+  return process.env.BOOMTICK_REVIEW_CACHE_PATH ?? join(tmpdir(), "boomtick-review-cache.json");
+}
+
+type ReviewRecommendation = "Approved" | "Review Required" | "Not Approved";
+type ReviewObservationInput = z.infer<typeof reviewOutput>["observations"][number];
+type ReviewGroundedObservation = ReviewObservationInput & { hunk: string | null };
+type ReviewReceipt = {
+  traceId: string;
+  provider: string;
+  model: string;
+  costUsd: number;
+  quotedCostUsd: number;
+  files: string[];
+  droppedObservations: number;
+  droppedFindings: number;
+};
+type ReviewPatchResult = {
+  recommendation: ReviewRecommendation;
+  reviewComment: string;
+  findings: ReviewGroundedObservation[];
+  observations: ReviewGroundedObservation[];
+  reviewMode: "twt";
+  modelUsed: boolean;
+  quotedTotalUsd: number;
+  summarizedFiles: Array<{ path: string; reason: SummaryReason }>;
+  droppedObservations: number;
+  droppedFindings: number;
+  receipts: ReviewReceipt[];
+  chunks?: Array<{ files: string[]; quotedCostUsd: number }>;
+};
+
+type ReviewCache = Record<string, ReviewPatchResult>;
+let reviewCachePath: string | null = null;
+let reviewCachePromise: Promise<ReviewCache> | null = null;
+
+async function loadReviewCache(): Promise<ReviewCache> {
+  const currentPath = getReviewCachePath();
+  if (reviewCachePromise && reviewCachePath === currentPath) {
+    return reviewCachePromise;
+  }
+  reviewCachePath = currentPath;
+  reviewCachePromise = readFile(currentPath, "utf8")
+    .then((text) => JSON.parse(text) as ReviewCache)
+    .catch(() => ({}));
+  return reviewCachePromise;
+}
+
+async function saveReviewCache(cache: ReviewCache): Promise<void> {
+  const currentPath = getReviewCachePath();
+  reviewCachePath = currentPath;
+  await mkdir(dirname(currentPath), { recursive: true });
+  await writeFile(currentPath, JSON.stringify(cache, null, 2));
+  reviewCachePromise = Promise.resolve(cache);
+}
+
+function reviewCacheKey(input: { diff: string; files: string[]; maxCostUsd: number; quoteOnly: boolean }): string {
+  return createHash("sha256").update(JSON.stringify(input)).digest("hex");
+}
+
+function chooseRecommendation(observations: ReviewGroundedObservation[]): ReviewRecommendation {
+  if (observations.some(({ severity }) => severity === "error")) return "Not Approved";
+  if (observations.some(({ severity }) => severity === "warning")) return "Review Required";
+  return "Approved";
+}
 
 const LOCKFILES = new Set([
   "bun.lock", "bun.lockb", "Cargo.lock", "composer.lock", "Gemfile.lock",
@@ -41,9 +111,8 @@ type FileChanges = {
   lines: { id: number; hunk: string | null; text: string }[];
   hunks?: Map<string, { text: string; id?: number }[]>;
 };
-type Observation = z.infer<typeof reviewOutput>["observations"][number];
 
-export function groundObservations(groups: FileChanges[], observations: Observation[]) {
+export function groundObservations(groups: FileChanges[], observations: ReviewObservationInput[]) {
   const changes = new Map(groups.flatMap((group) => group.lines.map((line) => [line.id, { group, line }] as const)));
   let droppedObservations = 0;
   let droppedFindings = 0;
@@ -71,7 +140,7 @@ export function groundObservations(groups: FileChanges[], observations: Observat
       return [];
     }
     return [{ path, changeId, hunk, excerpt: canonical, assessment, severity }];
-  });
+  }) as ReviewGroundedObservation[];
   return { grounded, droppedObservations, droppedFindings };
 }
 
@@ -130,8 +199,16 @@ function formatGroups(groups: FileChanges[]) {
   }).join("\n");
 }
 
-export async function reviewPatch(raw: unknown) {
+export async function reviewPatch(raw: unknown): Promise<ReviewPatchResult> {
   const { diff, files, sessionId, maxCostUsd, quoteOnly, reservationTrace } = reviewInput.parse(raw);
+  const cacheKey = reviewCacheKey({ diff, files, maxCostUsd, quoteOnly });
+  const cache = await loadReviewCache();
+  if (!reservationTrace) {
+    const cached = cache[cacheKey];
+    if (cached) {
+      return structuredClone(cached);
+    }
+  }
   const groups = groupChanges(diff, files);
   if (!groups.length) {
     throw new Error("PR has no reviewable text changes.");
@@ -171,17 +248,27 @@ export async function reviewPatch(raw: unknown) {
   }
   const summarizedFiles = groups.flatMap(({ path, summary }) => summary ? [{ path, reason: summary }] : []);
   if (quoteOnly) {
-    return {
+    const result: ReviewPatchResult = {
+      recommendation: "Approved",
       quotedTotalUsd,
       summarizedFiles,
       chunks: chunks.map(({ groups, quotedCostUsd }) => ({ files: groups.map(({ path }) => path), quotedCostUsd })),
       receipts: [],
       modelUsed: false,
+      reviewComment: "",
+      findings: [],
+      observations: [],
+      droppedObservations: 0,
+      droppedFindings: 0,
+      reviewMode: "twt",
     };
+    cache[cacheKey] = result;
+    await saveReviewCache(cache);
+    return structuredClone(result);
   }
 
-  const receipts = [];
-  const grounded = [];
+  const receipts: ReviewReceipt[] = [];
+  const grounded: ReviewGroundedObservation[] = [];
   for (const [index, chunk] of chunks.entries()) {
     try {
       const call = await client.completeJson(chunk.payload, chunk.quotedCostUsd);
@@ -222,9 +309,8 @@ export async function reviewPatch(raw: unknown) {
 
   const droppedObservations = receipts.reduce((sum, receipt) => sum + receipt.droppedObservations, 0);
   const droppedFindings = receipts.reduce((sum, receipt) => sum + receipt.droppedFindings, 0);
-
-  return {
-    recommendation: grounded.some(({ severity }) => severity === "error") ? "Not Approved" : "Review Required",
+  const result: ReviewPatchResult = {
+    recommendation: chooseRecommendation(grounded),
     reviewComment: grounded.map(({ path, hunk, excerpt, assessment }) =>
       `${path}${hunk ? ` ${hunk}` : ""}: ${excerpt}\n${assessment}`).join("\n"),
     findings: grounded.filter(({ severity }) => severity !== "note"),
@@ -237,4 +323,7 @@ export async function reviewPatch(raw: unknown) {
     droppedFindings,
     receipts,
   };
+  cache[cacheKey] = result;
+  await saveReviewCache(cache);
+  return structuredClone(result);
 }
