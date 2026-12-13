@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { appendFileSync } from "node:fs";
 import { type IncomingHttpHeaders, request } from "node:http";
 import { z } from "zod";
 
@@ -29,6 +31,7 @@ type Options = { maxTokens: number; reasoningEffort?: "none" };
 export async function connectTwt(
   { sessionId, maxCostUsd }: { sessionId: string; maxCostUsd: number },
   requiredFeature = "request_cost_ceiling",
+  traceFile?: string,
 ) {
   const base = new URL((process.env.TWT_BASE_URL ?? "http://127.0.0.1:8000/v1").replace(/\/+$/, "") + "/");
   const socketPath = process.env.TWT_UDS;
@@ -42,10 +45,13 @@ export async function connectTwt(
     headers: IncomingHttpHeaders;
   }>((resolve, reject) => {
     const body = payload && JSON.stringify(payload);
+    const traceId = traceFile && path === "chat/completions" ? randomUUID() : undefined;
+    if (traceId && traceFile) appendFileSync(traceFile, traceId + "\n", { flush: true });
     const req = request(new URL(path, base), {
       socketPath,
       method: body ? "POST" : "GET",
-      headers: body ? { "X-Session-Id": sessionId, "X-Max-Cost-Usd": String(ceiling), "Content-Type": "application/json" } : undefined,
+      headers: body ? { "X-Session-Id": sessionId, "X-Max-Cost-Usd": String(ceiling), "Content-Type": "application/json",
+        ...(traceId ? { "X-Trace-Id": traceId } : {}) } : undefined,
       signal: AbortSignal.timeout(path === "chat/completions" ? 90_000 : 5_000),
     }, (response) => {
       const chunks: Buffer[] = [];
@@ -81,7 +87,13 @@ export async function connectTwt(
   if (!features.includes(requiredFeature)) {
     throw new Error(`TwT does not advertise ${requiredFeature}; upgrade the gateway before reviewing.`);
   }
+  if (traceFile && !features.includes("factory_task_outcomes")) {
+    throw new Error("TwT does not advertise factory task outcomes; no dispatch attempted.");
+  }
   return {
+    recordTaskOutcome: async (traceId: string, success: boolean) => {
+      await send("receipts/task-outcome", { trace_id: traceId, success });
+    },
     quote: async (payload: object) => {
       const { body } = await send("chat/completions/quote", payload);
       const quote = z.discriminatedUnion("fits", [
@@ -99,6 +111,7 @@ export async function connectTwt(
       const receipt = parseReceipt(headers, ceiling);
       const parsed = jsonCompletionSchema.safeParse(body);
       if (!parsed.success) {
+        if ("routing_decision" in payload) await send("receipts/task-outcome", { trace_id: receipt.traceId, success: false });
         throw new Error(`TwT returned an invalid JSON completion envelope (trace ${receipt.traceId}).`);
       }
       const { finish_reason, message } = parsed.data.choices[0];

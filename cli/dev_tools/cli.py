@@ -34,6 +34,7 @@ _PUBLIC = (
     flat.validate_spec,
     flat.start_issue,
     flat.issue_status,
+    flat.issue_brief,
     flat.check_issue,
     flat.diff_ux,
     flat.review_issue,

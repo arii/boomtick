@@ -7,8 +7,8 @@ Fixed LangGraph workflows exposed by the MCP `run_workflow` tool. The
 |---|---|
 | `echo` | Echoes the message without inference. |
 | `structured_extract` | Makes one cost-capped TwT `route:coding` completion (a single upstream choice), validates the forced tool output, and returns a summary and up to five tags. |
-| `verify_and_review` | Runs `td check-issue`, optional `td diff-ux`, and the same capped exact-patch review used by `python3 -m dev_tools.maintenance review-pr`. |
-| `issue_brief` | Reads a GitHub issue and selects context with `td search-context`, resolves snippets from the exact commit, and extracts a scoped checklist. |
+| `verify_and_review` | Uses current `td check-issue` receipts, optional `td diff-ux`, and the same capped exact-patch review used by `python3 -m dev_tools.maintenance review-pr`. |
+| `issue_brief` | Uses the pinned issue snapshot and selects context with `td search-context`, resolves snippets from the exact commit, and extracts a scoped checklist. |
 | `triage_to_issue` | Extracts a draft, checks GitHub for duplicate titles or evidence markers, and returns a payload without filing anything. |
 
 Internal factory workflows take an argument object. All three require `head` (full commit SHA), `sessionId`, and `maxCostUsd`.
@@ -20,8 +20,15 @@ For `verify_and_review`, pass `specFile` relative to the worktree; the
 spec must be committed at that head. If supplied, `ux` takes `baseUrl`,
 `headUrl` and `routes`. Serve the two builds on loopback with an
 `X-BoomTick-Revision` response header identifying their commits.
-For `issue_brief`, pass `repo` (matching the checkout's GitHub origin)
-and `issue` (a number), and provision a local index with `python3 -m dev_tools.maintenance index-context`.
+Run `td issue-brief --session-id <fresh-id> --max-cost-usd <ceiling>` from a
+managed worktree. It and `td review-issue` reserve and settle against the same
+$5 issue ledger. Provision the local index with
+`python3 -m dev_tools.maintenance index-context`.
+Triage creates a draft before an issue exists and uses its own capped session.
+TwT factory receipts record task success from schema validation and, for
+review, grounding against the changed lines. Routing filters by live catalog
+capabilities and ranks by quoted cost per smoothed success within the free,
+Google, and Nebius tiers.
 For `triage_to_issue`, pass `repo` and sanitized evidence as `text`.
 Duplicate checks are exact normalized title or evidence marker checks
 against GitHub's search index, not semantic matching.

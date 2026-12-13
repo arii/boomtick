@@ -5,7 +5,7 @@ from email.utils import format_datetime
 
 import httpx
 import pytest
-from twt.catalog import providers
+from twt.catalog import normalize, providers
 from twt.gateway import Gateway, cloudflare_messages, create_app, retry_seconds
 from twt.store import Store
 
@@ -1233,3 +1233,214 @@ def test_cloudflare_dropped_parts_are_recorded_and_fallback_gets_the_original(
     assert sent["groq.test"]["messages"] == request["messages"]
     first = store.trace(headers["X-Trace-Id"])["attempts"][0]
     assert first["content_conversion"]["dropped_parts"] == 1
+
+
+@pytest.mark.parametrize(
+    "disabled, expected",
+    [
+        ("", "groq"),
+        ("groq,nvidia,openrouter,sambanova,cloudflare", "google"),
+        ("groq,nvidia,openrouter,sambanova,cloudflare,google", "nebius"),
+    ],
+)
+def test_factory_route_uses_catalog_free_then_google_then_nebius(
+    store, monkeypatch, disabled, expected
+):
+    pool = [
+        "nebius",
+        "google",
+        "groq",
+        "nvidia",
+        "openrouter",
+        "sambanova",
+        "cloudflare",
+    ]
+    config = setup(
+        store,
+        monkeypatch,
+        count=len(pool),
+        provider_ids=pool,
+        max_output_tokens=128,
+        input_price=0.000001,
+        output_price=0.000002,
+    )
+    for provider in pool[2:]:
+        model = next(model for model in store.models() if model["provider"] == provider)
+        store.replace_models(
+            provider, [{**model, "free": True, "input_price": 0, "output_price": 0}]
+        )
+    monkeypatch.setenv("TWT_DISABLED_PROVIDERS", disabled)
+    called = []
+
+    def complete(req):
+        called.append(req.url.host)
+        return httpx.Response(200, json=reply())
+
+    _, status, headers = run(
+        store,
+        config,
+        complete,
+        {
+            **REQUEST,
+            "model": "route:coding",
+            "routing_decision": "factory:review",
+            "max_tokens": 32,
+        },
+        session="factory-route",
+    )
+    assert status == 200
+    assert headers["X-Provider-Used"] == expected
+    assert called == [expected + ".test"]
+
+
+@pytest.mark.parametrize("google_tools", [True, False])
+def test_factory_route_with_live_google_catalog_shape(store, monkeypatch, google_tools):
+    config = setup(
+        store,
+        monkeypatch,
+        provider_ids=["nebius", "google"],
+        input_price=0.000001,
+        output_price=0.000002,
+    )
+    google = next(p for p in providers() if p["id"] == "google")
+    row = normalize(
+        google,
+        {"id": "models/test-catalog-row"},
+        {
+            f"{google['map_prefix']}/test-catalog-row": {
+                "mode": "chat",
+                "supports_function_calling": google_tools,
+                "max_input_tokens": 100000,
+            }
+        },
+        {},
+    )
+    store.replace_models("google", [row])
+    assert (row["free"], row["input_price"], row["output_price"]) == (True, 0, 0)
+    dispatches = []
+
+    def complete(req):
+        dispatches.append((req.url.host, json.loads(req.content)["model"]))
+        return httpx.Response(200, json=reply())
+
+    _, status, headers = run(
+        store,
+        config,
+        complete,
+        {
+            **REQUEST,
+            "model": "route:coding",
+            "routing_decision": "factory:review",
+            "max_tokens": 32,
+        },
+        session="factory-catalog",
+    )
+    assert status == 200
+    expected = ("google", row["id"]) if google_tools else ("nebius", "chat")
+    assert headers["X-Provider-Used"] == expected[0]
+    assert dispatches == [(f"{expected[0]}.test", expected[1])]
+
+
+def test_factory_receipt_outcomes_rank_only_the_matching_task(store, monkeypatch):
+    config = setup(
+        store,
+        monkeypatch,
+        provider_ids=["groq", "nvidia"],
+        free=True,
+        input_price=0,
+        output_price=0,
+        max_output_tokens=128,
+    )
+
+    async def scenario():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=reply()))
+        ) as upstream:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(create_app(store, upstream, config)),
+                base_url="http://test",
+            ) as api:
+                headers = {"X-Session-Id": "factory-rank", "X-Max-Cost-Usd": "0"}
+                payload = {
+                    **REQUEST,
+                    "model": "route:coding",
+                    "stream": False,
+                    "max_tokens": 32,
+                }
+
+                async def call(task):
+                    response = await api.post(
+                        "/v1/chat/completions",
+                        headers=headers,
+                        json={**payload, "routing_decision": task},
+                    )
+                    assert response.status_code == 200, response.text
+                    return response.headers["X-Provider-Used"], response.headers[
+                        "X-Trace-Id"
+                    ]
+
+                provider, trace = await call("factory:issue_brief")
+                assert provider == "groq"
+                outcome = await api.post(
+                    "/v1/receipts/task-outcome",
+                    headers=headers,
+                    json={"trace_id": trace, "success": False},
+                )
+                assert outcome.status_code == 200, outcome.text
+                receipt = await api.post("/v1/receipts", json={"trace_ids": [trace]})
+                assert receipt.json()["receipts"][0]["task_success"] is False
+                assert (await call("factory:issue_brief"))[0] == "nvidia"
+                assert (await call("factory:review"))[0] == "groq"
+
+    asyncio.run(scenario())
+
+
+def test_daily_cap_reserves_across_gateway_instances(store, monkeypatch):
+    monkeypatch.setenv("TWT_DAILY_BUDGET_USD", "5.00")
+    config = setup(store, monkeypatch, count=1, input_price=0, output_price=1)
+    calls = []
+
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def respond(req):
+            tokens = json.loads(req.content)["max_tokens"]
+            calls.append(tokens)
+            if tokens == 3:
+                entered.set()
+                await release.wait()
+            return httpx.Response(200, json=reply(completion=tokens))
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as upstream:
+            first = Gateway(store, upstream, config)
+            payload = {**REQUEST, "max_tokens": 2}
+            settled = await first.complete(payload, "standard", None)
+            assert settled[1] == 200 and store.spend_today() == 2
+            pending = asyncio.create_task(
+                first.complete({**payload, "max_tokens": 3}, "standard", None)
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                reopened = Store(store.path)
+                other = Gateway(reopened, upstream, config)
+                denied = await other.complete(
+                    {**payload, "max_tokens": 1}, "standard", None
+                )
+                assert (
+                    denied[1] == 503 and "daily budget" in denied[0]["error"]["message"]
+                )
+                assert reopened.spend_today() == 2
+            finally:
+                release.set()
+                accepted = await pending
+            assert accepted[1] == 200
+            assert reopened.spend_today() == 5
+            denied = await other.complete(
+                {**payload, "max_tokens": 1}, "standard", None
+            )
+            assert denied[1] == 503 and "daily budget" in denied[0]["error"]["message"]
+
+    asyncio.run(scenario())
+    assert calls == [2, 3]

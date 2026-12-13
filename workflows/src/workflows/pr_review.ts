@@ -10,6 +10,7 @@ const reviewInput = z.object({
   sessionId: twtSessionIdSchema,
   maxCostUsd: twtCostCeilingSchema,
   quoteOnly: z.boolean().default(false),
+  reservationTrace: z.string().min(1).optional(),
 });
 
 const reviewOutput = z.object({
@@ -130,17 +131,18 @@ function formatGroups(groups: FileChanges[]) {
 }
 
 export async function reviewPatch(raw: unknown) {
-  const { diff, files, sessionId, maxCostUsd, quoteOnly } = reviewInput.parse(raw);
+  const { diff, files, sessionId, maxCostUsd, quoteOnly, reservationTrace } = reviewInput.parse(raw);
   const groups = groupChanges(diff, files);
   if (!groups.length) {
     throw new Error("PR has no reviewable text changes.");
   }
-  const client = await connectTwt({ sessionId, maxCostUsd: REQUEST_COST_CEILING_USD }, "coding_cost_quote");
+  const client = await connectTwt({ sessionId, maxCostUsd: Math.min(REQUEST_COST_CEILING_USD, maxCostUsd) }, "coding_cost_quote", reservationTrace);
   const chunks: { payload: ReturnType<typeof twtJsonPayload>; groups: FileChanges[]; quotedCostUsd: number }[] = [];
   async function plan(batch: FileChanges[]): Promise<void> {
-    const payload = twtJsonPayload(responseSchema, formatGroups(batch),
+    const payload = { ...twtJsonPayload(responseSchema, formatGroups(batch),
       "Review the complete supplied hunks for concrete regressions. Use the exact path and numeric changeId of the first changed line in the excerpt. Copy that line or contiguous lines in the same hunk, including diff prefixes but omitting [ID] labels. Explain how the cited change causes the defect, not just a concern. For test assertions, follow execution in the new version (context and + lines), including the last assignment, selection or state transition before the assertion. Do not assume code or test steps outside the supplied hunks. If required context is missing, report a verification note, not a warning or error. File-level entries can only be notes (copy their full text as excerpt). Do not claim tests passed or approve the PR.",
-      { maxTokens: 4096, reasoningEffort: "none" });
+      { maxTokens: 4096, reasoningEffort: "none" }),
+      ...(reservationTrace ? { routing_decision: "factory:review" } : {}) };
     const quotedCostUsd = await client.quote(payload);
     if (quotedCostUsd !== null) {
       chunks.push({ payload, groups: batch, quotedCostUsd });
@@ -188,24 +190,27 @@ export async function reviewPatch(raw: unknown) {
         droppedObservations: 0, droppedFindings: 0,
       };
       receipts.push(receipt);
-      const trace = `(trace ${receipt.traceId})`;
-      if (call.finishReason === "length") {
-        throw new Error(`TwT review JSON output truncated at ${chunk.payload.max_tokens} tokens ${trace}.`);
-      }
-      if (!call.content?.trim()) {
-        throw new Error(`TwT review returned no JSON content ${trace}.`);
-      }
-      let json: unknown;
+      let evidence: ReturnType<typeof groundObservations>;
       try {
-        json = JSON.parse(call.content);
-      } catch {
-        throw new Error(`TwT review returned malformed JSON ${trace}.`);
+        const trace = `(trace ${receipt.traceId})`;
+        if (call.finishReason === "length") {
+          throw new Error(`TwT review JSON output truncated at ${chunk.payload.max_tokens} tokens ${trace}.`);
+        }
+        if (!call.content?.trim()) throw new Error(`TwT review returned no JSON content ${trace}.`);
+        let json: unknown;
+        try {
+          json = JSON.parse(call.content);
+        } catch {
+          throw new Error(`TwT review returned malformed JSON ${trace}.`);
+        }
+        const parsed = reviewOutput.safeParse(json);
+        if (!parsed.success) throw new Error(`TwT review JSON did not match the review schema ${trace}.`);
+        evidence = groundObservations(chunk.groups, parsed.data.observations);
+      } catch (error) {
+        if (reservationTrace) await client.recordTaskOutcome(receipt.traceId, false);
+        throw error;
       }
-      const parsed = reviewOutput.safeParse(json);
-      if (!parsed.success) {
-        throw new Error(`TwT review JSON did not match the review schema ${trace}.`);
-      }
-      const evidence = groundObservations(chunk.groups, parsed.data.observations);
+      if (reservationTrace) await client.recordTaskOutcome(receipt.traceId, evidence.droppedObservations === 0);
       receipt.droppedObservations = evidence.droppedObservations;
       receipt.droppedFindings = evidence.droppedFindings;
       grounded.push(...evidence.grounded);

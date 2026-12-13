@@ -39,7 +39,10 @@ def main():
     # 1. Check if local .venv has the tool (prioritize local repository venv)
     venv_path, python_bin = get_venv_paths(repo_root)
 
-    if os.path.exists(python_bin) and is_tool_available(python_bin, tool_module):
+    check_python = os.environ.get("BOOMTICK_CHECK_PYTHON")
+    if check_python:
+        tool_cmd = [check_python, "-m", tool_module]
+    elif os.path.exists(python_bin) and is_tool_available(python_bin, tool_module):
         tool_cmd = [python_bin, "-m", tool_module]
     elif is_tool_available(sys.executable, tool_module):
         tool_cmd = [sys.executable, "-m", tool_module]

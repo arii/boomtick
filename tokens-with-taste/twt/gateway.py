@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import os
 import re
 import time
@@ -78,6 +79,16 @@ MODEL_REFUSAL_STATUSES = (403,) + MODEL_UNAVAILABLE_STATUSES
 # same provider, bounded so one request cannot walk a whole
 # catalog (hundreds of rows) when the provider refuses every model.
 CANDIDATE_ATTEMPTS_PER_PROVIDER = 5
+FACTORY_TASKS = ("factory:review", "factory:issue_brief", "factory:triage")
+FACTORY_FREE_POOLS = (
+    "groq",
+    "nvidia",
+    "openrouter",
+    "sambanova",
+    "cloudflare",
+    "google",
+)
+FACTORY_PAID_POOLS = ("google", "nebius")
 ROUTE_TIERS = {
     "default": "strong",
     "route:default": "strong",
@@ -605,13 +616,17 @@ def normalize_tool_schemas(tools, provider_id=None):
     return normalized
 
 
-def route_cost_bound(body, provider, model):
-    if (
+def is_free_attempt(provider, model):
+    return (
         provider["id"] != "openai"
         and model["free"]
         and model["input_price"] == 0
         and model["output_price"] == 0
-    ):
+    )
+
+
+def route_cost_bound(body, provider, model):
+    if is_free_attempt(provider, model):
         return 0.0
     payload = {**body, "model": model["id"]}
     for field in ("provider_models", "provider_reasoning_effort", "routing_decision"):
@@ -679,11 +694,6 @@ class Gateway:
             configuration if configuration is not None else configured_providers()
         )
         self.provider_names = provider_names() | {p["id"] for p in self.providers}
-        self.free_providers = {
-            provider["id"]
-            for provider in self.providers
-            if provider.get("free_prototyping")
-        }
         self.clock = clock
         self.epoch_offset = time.time() - clock()
         self.calls = defaultdict(deque)
@@ -810,9 +820,10 @@ class Gateway:
         current = self.cooldown_time()
         best = None
         best_rank = None
-        paid_available = (
-            budget is None or self.store.spend_today(self.free_providers) < budget
-        )
+        task = body.get("routing_decision")
+        factory_task = task in FACTORY_TASKS
+        outcomes = self.store.task_outcomes(task) if factory_task else {}
+        committed = self.store.daily_committed(now()[:10]) if budget is not None else 0
         for provider_order, provider in enumerate(self.providers):
             provider_id = provider["id"]
             if (
@@ -833,6 +844,23 @@ class Gateway:
                 continue
             provider_cooldown = self.store.provider_cooldown(provider_id, current)
             for model in eligible_models(catalog, provider, body):
+                free = is_free_attempt(provider, model)
+                tier = 0
+                if factory_task:
+                    prices = (model["input_price"], model["output_price"])
+                    if free and provider_id in FACTORY_FREE_POOLS:
+                        tier = 0
+                    elif (
+                        provider_id in FACTORY_PAID_POOLS
+                        and all(
+                            p is not None and math.isfinite(p) and p >= 0
+                            for p in prices
+                        )
+                        and any(p > 0 for p in prices)
+                    ):
+                        tier = 1 + FACTORY_PAID_POOLS.index(provider_id)
+                    else:
+                        continue
                 key = (provider_id, model["id"])
                 tpm = model.get("tpm")
                 if tpm is not None and size > tpm:
@@ -854,17 +882,38 @@ class Gateway:
                 if blocked_until:
                     retry_at.append(blocked_until)
                     continue
-                if not model["free"]:
-                    if not paid_available:
-                        paid_block = "daily cap reached"
-                        continue
-                    if max_cost is not None:
-                        bound = route_cost_bound(body, provider, model)
-                        if bound is None or bound > max_cost:
-                            ceiling_blocked = True
-                            continue
+                bound = 0.0 if free else route_cost_bound(body, provider, model)
+                if (
+                    not free
+                    and budget is not None
+                    and (bound is None or math.fsum((committed, bound)) > budget)
+                ):
+                    paid_block = (
+                        "daily cap reached or paid attempt cost cannot be bounded"
+                    )
+                    continue
+                if (
+                    not free
+                    and max_cost is not None
+                    and (bound is None or bound > max_cost)
+                ):
+                    ceiling_blocked = True
+                    continue
                 price, input_price, model_id = model_rank(model)
-                rank = (price, input_price, provider_order, model_id)
+                if factory_task:
+                    successes, count = outcomes.get(key, (0, 0))
+                    efficacy = (successes + 1) / (count + 2)
+                    rank = (
+                        tier,
+                        float("inf") if bound is None else bound / efficacy,
+                        -efficacy,
+                        price,
+                        input_price,
+                        provider_order,
+                        model_id,
+                    )
+                else:
+                    rank = (tier, price, input_price, provider_order, model_id)
                 if best_rank is None or rank < best_rank:
                     best, best_rank = (provider, model), rank
         return best, paid_block, ceiling_blocked, min(retry_at, default=None)
@@ -886,15 +935,10 @@ class Gateway:
             return entry[1], True
         return None
 
-    async def reserve(self, model, key, budget, remaining, *, defer_retry_after=False):
+    async def reserve(self, model, key, remaining, *, defer_retry_after=False):
         waited = 0
         while True:
             async with self.lock:
-                if budget is not None and not model["free"]:
-                    if self.store.spend_today(self.free_providers) >= budget:
-                        return "daily cap reached", waited, None
-                    if model["input_price"] is None or model["output_price"] is None:
-                        return "paid model price unknown", waited, None
                 current = self.clock()
                 entry = self.store.model_cooldown(*key, self.cooldown_time())
                 if entry is not None and not entry[2]:
@@ -1175,33 +1219,15 @@ class Gateway:
             reason, delay, reservation = await self.reserve(
                 model,
                 key,
-                budget,
                 0 if strong else self.free_wait_seconds - waited,
                 defer_retry_after=True,
             )
             waited += delay
             if reason:
                 attempt["reason"] = reason
-                if strong and reason == "daily cap reached":
-                    response_payload = {
-                        "error": {"message": reason, "type": "daily_cap_reached"}
-                    }
-                    trace["http_status"] = 402
-                    break
-                if not strong and reason in (
-                    "daily cap reached",
-                    "paid model price unknown",
-                ):
-                    attempt["reason"] = (
-                        "daily budget reached or paid model price unknown"
-                    )
                 if reason == "Retry-After cooldown":
                     rate_limited = True
-                elif reason not in (
-                    "daily cap reached",
-                    "paid model price unknown",
-                    "local RPM limit",
-                ):
+                elif reason != "local RPM limit":
                     hard_failure = True
                 continue
             ready = False
@@ -1226,11 +1252,8 @@ class Gateway:
                 }
                 trace["http_status"] = 499
                 break
-            free_model = (
-                model["free"]
-                and model["input_price"] == 0
-                and model["output_price"] == 0
-            )
+            free_model = is_free_attempt(provider, model)
+            daily_cap = None if free_model else budget
             attempt["request"] = {**body, "model": model["id"]}
             if google_history is not None:
                 attempt["request"]["messages"] = google_history
@@ -1252,7 +1275,9 @@ class Gateway:
                     }
             is_openai = provider["id"] == "openai"
             bound_details = {}
-            if (session or max_cost is not None) and (is_openai or not free_model):
+            if not free_model and (
+                session or max_cost is not None or daily_cap is not None
+            ):
                 bound_details = cost_upper_bound(attempt["request"], model)
             bound = bound_details.get("cost_upper_bound_usd")
             if max_cost is not None and (is_openai or not free_model):
@@ -1284,29 +1309,43 @@ class Gateway:
                         if reservation in window:
                             window.remove(reservation)
                     continue
-            if is_openai or session:
-                blocked, day = self.store.reserve_attempt(
+            if is_openai or session or daily_cap is not None:
+                daily_day = now()[:10] if daily_cap is not None else None
+                blocked, openai_day = self.store.reserve_attempt(
                     trace_id,
-                    0.0 if free_model and not is_openai else bound,
+                    0.0 if free_model else bound,
                     session=session,
                     session_cap=self.session_cap,
                     openai=is_openai,
+                    daily_cap=daily_cap,
+                    daily_day=daily_day,
                 )
                 if blocked:
                     session_blocked |= blocked == "session"
-                    attempt["reason"] = (
-                        "session spend cap: worst case cannot fit within the remaining budget"
-                        if blocked == "session"
-                        else "OpenAI daily spend tripwire: worst case exceeds remaining daily budget"
-                    )
+                    attempt["reason"] = {
+                        "daily": "daily budget: worst case cannot fit within the remaining budget",
+                        "session": "session spend cap: worst case cannot fit within the remaining budget",
+                        "openai": "OpenAI daily spend tripwire: worst case exceeds remaining daily budget",
+                    }[blocked]
                     attempt["request"] = None
                     async with self.lock:
                         window = self.calls[key]
                         if reservation in window:
                             window.remove(reservation)
+                    if blocked == "daily" and strong:
+                        response_payload = {
+                            "error": {
+                                "message": attempt["reason"],
+                                "type": "daily_cap_reached",
+                            }
+                        }
+                        trace["http_status"] = 402
+                        break
                     continue
-                if day is not None:
-                    attempt["openai_day"] = day
+                if daily_day is not None:
+                    attempt["daily_day"] = daily_day
+                if openai_day is not None:
+                    attempt["openai_day"] = openai_day
             attempt["called"] = True
             if strong:
                 trace["attempts"].append(attempt)
@@ -1636,7 +1675,13 @@ def create_app(store=None, client=None, configuration=None):
         return {
             "object": "list",
             # Clients that need a hard spend bound check this before sending X-Max-Cost-Usd.
-            "features": ["request_cost_ceiling", "task_routing", "coding_cost_quote"],
+            "features": [
+                "request_cost_ceiling",
+                "task_routing",
+                "coding_cost_quote",
+                "factory_task_routing",
+                "factory_task_outcomes",
+            ],
             "data": [
                 {
                     "id": f"{m['provider']}/{m['id']}",
@@ -1798,6 +1843,37 @@ def create_app(store=None, client=None, configuration=None):
                 continue
             result.append(receipt_for_trace(trace))
         return {"receipts": result}
+
+    @app.post("/v1/receipts/task-outcome")
+    async def task_outcome(request: Request):
+        origin = request.headers.get("origin")
+        if origin is not None and not loopback_origin(origin):
+            return error_response("Only loopback origins are allowed", 403)
+        try:
+            body = await request.json()
+            trace_id = str(uuid.UUID(body["trace_id"]))
+            success = body["success"]
+            if type(success) is not bool:
+                raise ValueError
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return error_response("Expected UUID trace_id and boolean success", 400)
+        trace = storage.trace(trace_id)
+        session = request.headers.get("X-Session-Id")
+        if (
+            not trace
+            or not session
+            or trace["session_id"] != session
+            or trace.get("routing_decision") not in FACTORY_TASKS
+            or trace["http_status"] != 200
+        ):
+            return error_response(
+                "No matching successful factory dispatch receipt", 404
+            )
+        if not storage.record_task_outcome(trace, success):
+            return error_response(
+                "Task outcome already recorded with a different value", 409
+            )
+        return receipt_for_trace(storage.trace(trace_id))
 
     @app.get("/v1/observability")
     async def observability(

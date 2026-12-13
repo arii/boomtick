@@ -66,6 +66,7 @@ def submit(
     skip_scope=False,
     issue=None,
     expected_branch=None,
+    expected_head=None,
 ):
     """Commit, push the worktree branch and open a PR. Returns a dict.
 
@@ -88,6 +89,10 @@ def submit(
         )
     dirty = [f for f in ls.changed_files(worktree) if f != "session.json"]
     commit_sha = None
+    if expected_head is not None:
+        head = _run(["git", "rev-parse", "HEAD"], worktree)
+        if dirty or head.returncode or head.stdout.strip() != expected_head:
+            raise SubmitError("The checked head or worktree changed before submission.")
     if dirty:
         ref = f" (#{issue})" if issue is not None else ""
         commit_sha = _commit(worktree, dirty, f"feat(agent): {title}{ref}")
@@ -122,9 +127,9 @@ def submit(
             "--head",
             branch,
             "--state",
-            "open",
+            "all" if expected_head else "open",
             "--json",
-            "url,isCrossRepository",
+            "url,isCrossRepository,state,baseRefName",
             *repo_args,
         ],
         worktree,
@@ -132,14 +137,20 @@ def submit(
     if lookup.returncode != 0:
         raise SubmitError(f"Failed to find PR for {branch}: {lookup.stderr.strip()}")
     try:
-        urls = [
-            pr["url"] for pr in json.loads(lookup.stdout) if not pr["isCrossRepository"]
-        ]
+        prs = [pr for pr in json.loads(lookup.stdout) if not pr["isCrossRepository"]]
+        urls = [pr["url"] for pr in prs]
+        if expected_head and any(
+            pr["state"] != "OPEN" or pr["baseRefName"] != base for pr in prs
+        ):
+            raise SubmitError(
+                "The issue branch already has a closed PR or a PR targeting another base."
+            )
     except (ValueError, TypeError, KeyError) as exc:
         raise SubmitError(f"Invalid PR lookup for {branch}: {exc}") from exc
     if len(urls) > 1:
         raise SubmitError(f"Multiple open PRs for {branch}")
-    push = _run(["git", "push", "origin", branch], worktree)
+    refspec = f"{expected_head}:refs/heads/{branch}" if expected_head else branch
+    push = _run(["git", "push", "origin", refspec], worktree)
     if push.returncode != 0:
         raise SubmitError(
             f"Failed to push {branch}: "
