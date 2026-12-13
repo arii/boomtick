@@ -120,34 +120,42 @@ it("returns Approved when every grounded finding is non-actionable", async () =>
   const cachePath = join(cwd, "review-cache.json");
   const traceId = "ee30872b-7308-42c4-a48f-d4867eb24859";
   const requests: (string | undefined)[] = [];
+  const requestedModels: string[] = [];
   const server = createServer((req, res) => {
     requests.push(req.url);
-    req.resume();
-    res.setHeader("content-type", "application/json");
-    switch (req.url) {
-      case "/v1/models":
-        res.end(JSON.stringify({ features: ["request_cost_ceiling", "coding_cost_quote"], data: [{ id: "google/gemini-3.8-flash", chat: true, tools: true, json_schema: true, context_length: 1048576 }] }));
-        break;
-      case "/v1/chat/completions/quote":
-        res.end(JSON.stringify({ fits: true, cost_upper_bound_usd: 0.01 }));
-        break;
-      case "/v1/chat/completions":
-        res.setHeader("x-trace-id", traceId);
-        res.setHeader("x-provider-used", "fixture");
-        res.setHeader("x-cost-usd", "0.001");
-        res.end(JSON.stringify({
-          model: "fixture-model",
-          choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
-            observations: [{
-              path: "example.ts", changeId: 2, excerpt: "+export const version = 3;",
-              assessment: "The version is out of range.", severity: "error",
-            }],
-          }) } }],
-        }));
-        break;
-      default:
-        res.writeHead(404).end();
-    }
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      if (chunks.length) {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { model?: string };
+        if (parsed.model) requestedModels.push(parsed.model);
+      }
+      res.setHeader("content-type", "application/json");
+      switch (req.url) {
+        case "/v1/models":
+          res.end(JSON.stringify({ features: ["request_cost_ceiling", "coding_cost_quote"], data: [{ id: "fixture-model", chat: true, tools: true, json_schema: true }] }));
+          break;
+        case "/v1/chat/completions/quote":
+          res.end(JSON.stringify({ fits: true, cost_upper_bound_usd: 0.01 }));
+          break;
+        case "/v1/chat/completions":
+          res.setHeader("x-trace-id", traceId);
+          res.setHeader("x-provider-used", "fixture");
+          res.setHeader("x-cost-usd", "0.001");
+          res.end(JSON.stringify({
+            model: "fixture-model",
+            choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+              observations: [{
+                path: "example.ts", changeId: 2, excerpt: "+export const version = 3;",
+                assessment: "The version is out of range.", severity: "error",
+              }],
+            }) } }],
+          }));
+          break;
+        default:
+          res.writeHead(404).end();
+      }
+    });
   });
   server.listen(socket);
   try {
@@ -160,6 +168,7 @@ it("returns Approved when every grounded finding is non-actionable", async () =>
       files: ["example.ts"], sessionId: "evidence-rejection", maxCostUsd: 0.05,
     });
     expect(requests).toEqual(["/v1/models", "/v1/chat/completions/quote", "/v1/chat/completions"]);
+    expect(requestedModels).toEqual(["route:coding", "route:coding"]);
     expect(review).toMatchObject({
       recommendation: "Approved", findings: [], observations: [], droppedFindings: 1,
       receipts: [{ traceId, quotedCostUsd: 0.01, costUsd: 0.001, droppedFindings: 1 }],
@@ -183,7 +192,7 @@ it("reuses the cached review for an identical diff instead of dispatching again"
     res.setHeader("content-type", "application/json");
     switch (req.url) {
       case "/v1/models":
-        res.end(JSON.stringify({ features: ["request_cost_ceiling", "coding_cost_quote"], data: [{ id: "google/gemini-3.8-flash", chat: true, tools: true, json_schema: true, context_length: 1048576 }] }));
+        res.end(JSON.stringify({ features: ["request_cost_ceiling", "coding_cost_quote"], data: [{ id: "fixture-model", chat: true, tools: true, json_schema: true }] }));
         break;
       case "/v1/chat/completions/quote":
         res.end(JSON.stringify({ fits: true, cost_upper_bound_usd: 0.01 }));
@@ -193,7 +202,7 @@ it("reuses the cached review for an identical diff instead of dispatching again"
         res.setHeader("x-provider-used", "fixture");
         res.setHeader("x-cost-usd", "0.001");
         res.end(JSON.stringify({
-          model: "google/gemini-3.8-flash",
+          model: "fixture-model",
           choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
             observations: [],
           }) } }],

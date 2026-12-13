@@ -22,73 +22,6 @@ const jsonCompletionSchema = z.object({
   })]),
 });
 
-const modelListSchema = z.object({
-  data: z.array(z.object({
-    id: z.string().min(1),
-    chat: z.boolean().optional(),
-    tools: z.boolean().optional(),
-    json_schema: z.boolean().optional(),
-    context_length: z.number().int().positive().optional(),
-  })).nonempty(),
-});
-
-// Prefer a live-catalog model in a deterministic order and never fall back to a Nemotron family ID.
-const REVIEW_MODEL_PREFERENCES = [
-  "google/gemini-4-neon",
-  "google/gemini-4-hydrogen",
-  "google/gemini-4-carbon",
-  "google/gemini-4-argon",
-  "google/gemini-3.8-flash",
-  "google/gemini-3.7-flash",
-  "google/gemini-3.5-flash",
-  "google/gemini-3.1-pro-preview",
-  "google/gemini-3.1-flash-lite",
-  "groq/openai/gpt-oss-120b",
-  "groq/openai/gpt-oss-20b",
-];
-
-
-function estimateRequestTokens(body: { messages: unknown[]; tools?: unknown[]; response_format?: unknown; max_tokens?: number; max_completion_tokens?: number }) {
-  const prompt = { messages: body.messages, tools: body.tools, response_format: body.response_format };
-  const chars = JSON.stringify(prompt).length;
-  const output = Math.max(
-    ...[body.max_tokens, body.max_completion_tokens].filter((value): value is number => typeof value === "number" && Number.isFinite(value)),
-    0,
-  );
-  return Math.ceil(chars / 4) + output;
-}
-
-export function pickModel(models: z.infer<typeof modelListSchema>["data"], body: { messages: unknown[]; tools?: unknown[]; response_format?: unknown; max_tokens?: number; max_completion_tokens?: number }, requireJsonSchema: boolean) {
-  const requestTokens = estimateRequestTokens(body);
-  const candidates = models.filter((model) =>
-    model.chat !== false &&
-    model.tools !== false &&
-    (!requireJsonSchema || model.json_schema !== false) &&
-    (model.context_length === undefined || model.context_length >= requestTokens) &&
-    !/nemotron/i.test(model.id)
-  );
-  if (!candidates.length) {
-    throw new Error("No live catalog model meets the review request constraints.");
-  }
-  const preference = new Map(REVIEW_MODEL_PREFERENCES.map((model, index) => [model, index]));
-  candidates.sort((left, right) => {
-    const leftPreference = preference.get(left.id) ?? Number.POSITIVE_INFINITY;
-    const rightPreference = preference.get(right.id) ?? Number.POSITIVE_INFINITY;
-    return leftPreference - rightPreference
-      || (right.context_length ?? 0) - (left.context_length ?? 0)
-      || left.id.localeCompare(right.id);
-  });
-  return candidates[0].id;
-}
-
-function resolveReviewModel(models: z.infer<typeof modelListSchema>["data"], body: { messages: unknown[]; tools?: unknown[]; response_format?: unknown; max_tokens?: number; max_completion_tokens?: number }) {
-  return pickModel(models, body, true);
-}
-
-function resolveToolModel(models: z.infer<typeof modelListSchema>["data"], body: { messages: unknown[]; tools?: unknown[]; response_format?: unknown; max_tokens?: number; max_completion_tokens?: number }) {
-  return pickModel(models, body, false);
-}
-
 export const twtSessionIdSchema = z.string().regex(/^[\w.-]{1,128}$/);
 export const twtCostCeilingSchema = z.number().finite().nonnegative();
 
@@ -147,7 +80,6 @@ export async function connectTwt(
   });
 
   const { body: models } = await send("models");
-  const parsedModels = modelListSchema.parse(models);
   const features = z.object({ features: z.array(z.string()) }).safeParse(models).data?.features;
   if (!features?.includes("request_cost_ceiling")) {
     throw new Error("TwT does not advertise request cost-ceiling enforcement.");
@@ -171,13 +103,11 @@ export async function connectTwt(
       return quote.fits ? quote.cost_upper_bound_usd : null;
     },
     complete: async (payload: ReturnType<typeof twtPayload>, ceiling = maxCostUsd) => {
-      const model = await resolveToolModel(parsedModels.data, payload);
-      const { body, headers } = await send("chat/completions", { ...payload, model }, ceiling);
+      const { body, headers } = await send("chat/completions", payload, ceiling);
       return parseCompletion(body, headers, ceiling, payload.tool_choice.function.name);
     },
     completeJson: async (payload: ReturnType<typeof twtJsonPayload>, ceiling = maxCostUsd) => {
-      const model = await resolveReviewModel(parsedModels.data, payload);
-      const { body, headers } = await send("chat/completions", { ...payload, model }, ceiling);
+      const { body, headers } = await send("chat/completions", payload, ceiling);
       const receipt = parseReceipt(headers, ceiling);
       const parsed = jsonCompletionSchema.safeParse(body);
       if (!parsed.success) {
