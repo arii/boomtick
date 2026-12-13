@@ -5,7 +5,19 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { groundObservations, groupChanges, reviewPatch } from "./pr_review.js";
+import { groundObservations, groupChanges, reviewCacheKey, reviewPatch } from "./pr_review.js";
+
+it("scopes review cache keys by repo and branch", () => {
+  const base = {
+    diff: "diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n-export const version = 1;\n+export const version = 2;\n",
+    files: ["example.ts"],
+    maxCostUsd: 0.05,
+    quoteOnly: false,
+  };
+  const main = reviewCacheKey({ ...base, repo: "arii/boomtick", branch: "main" });
+  expect(reviewCacheKey({ ...base, repo: "arii/remote-server", branch: "main" })).not.toEqual(main);
+  expect(reviewCacheKey({ ...base, repo: "arii/boomtick", branch: "feature" })).not.toEqual(main);
+});
 
 it("keeps file-level summaries compact in a real Git patch without hiding source edits", () => {
   const cwd = mkdtempSync(join(tmpdir(), "boomtick-review-"));
