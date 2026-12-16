@@ -44,10 +44,6 @@ export interface VisualRouteSummary {
   validation?: LayoutValidation;
 }
 
-export interface VisualSummary {
-  routes: VisualRouteSummary[];
-}
-
 export interface DomRouteSummary {
   route: string;
   slug: string;
