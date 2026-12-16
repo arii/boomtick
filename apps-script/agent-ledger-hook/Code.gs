@@ -214,6 +214,14 @@ function hasIntakePrefix(row) {
   return /^\[issue\](?:\s|$)/.test(row.note.trim());
 }
 
+// An intake candidate is an Act row that is either well-formed or visibly
+// trying to be: rows that mention [issue] anywhere reach validation and get
+// a FAILED stamp naming the problem instead of sitting blank forever.
+// Queue chatter (claims, results) never contains [issue] and stays untouched.
+function isIntakeCandidate(row) {
+  return row.status === 'Act' && (hasIntakePrefix(row) || row.note.includes('[issue]'));
+}
+
 function hasCurrentReceipt(columns, cells, row) {
   const record = taskRecord(row.note);
   return isIssueUrl(row.outcome) && row.outcome.startsWith('https://github.com/' + record.repo + '/issues/') &&
@@ -451,7 +459,7 @@ function scanPendingRows() {
     const repositories = new Map();
     const pending = values.map((cells, index) => ({row: rowData(columns, cells), cells, number: index + 2}))
       .filter(({row, cells}) => {
-        if (!hasIntakePrefix(row) || ['Done', 'Later'].includes(row.status)) return false;
+        if (!isIntakeCandidate(row) || ['Done', 'Later'].includes(row.status)) return false;
         if (!hasCurrentReceipt(columns, cells, row)) return true;
         const marker = 'pending:' + cells[columns.indexOf('intake_id')];
         if (props[marker]) store.deleteProperty(marker);
