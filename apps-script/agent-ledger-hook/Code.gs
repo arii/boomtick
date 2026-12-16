@@ -214,12 +214,15 @@ function hasIntakePrefix(row) {
   return /^\[issue\](?:\s|$)/.test(row.note.trim());
 }
 
-// An intake candidate is an Act row that is either well-formed or visibly
+// An intake candidate is a row that is either well-formed or visibly
 // trying to be: rows that mention [issue] anywhere reach validation and get
 // a FAILED stamp naming the problem instead of sitting blank forever.
-// Queue chatter (claims, results) never contains [issue] and stays untouched.
+// Status does not gate candidacy: a non-Act intake row is exactly the kind
+// that would otherwise sit blank forever and block draining. Callers still
+// exclude Done/Later rows. Queue chatter (claims, results) never contains
+// [issue] and stays untouched.
 function isIntakeCandidate(row) {
-  return row.status === 'Act' && (hasIntakePrefix(row) || row.note.includes('[issue]'));
+  return hasIntakePrefix(row) || row.note.includes('[issue]');
 }
 
 function hasCurrentReceipt(columns, cells, row) {
