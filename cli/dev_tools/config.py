@@ -32,9 +32,6 @@ class ProjectConfig:
             "studies": "content/studies/",
         }
     )
-    ai_synthesis_model: str = "gpt-4o-mini"
-    ai_review_model: str = "gpt-4o"
-    ai_vision_model: str = "gpt-4o"
     ui_indicators: List[str] = field(
         default_factory=lambda: [
             "src/components",
@@ -233,12 +230,6 @@ def load_project_config(path: str | Path = "project_config.json") -> ProjectConf
         kwargs["base_branch"] = raw["base_branch"]
     if "max_diff_chars" in raw:
         kwargs["max_diff_chars"] = int(raw["max_diff_chars"])
-    if "ai_synthesis_model" in raw:
-        kwargs["ai_synthesis_model"] = raw["ai_synthesis_model"]
-    if "ai_review_model" in raw:
-        kwargs["ai_review_model"] = raw["ai_review_model"]
-    if "ai_vision_model" in raw:
-        kwargs["ai_vision_model"] = raw["ai_vision_model"]
     if "worktree_prefix" in raw:
         kwargs["worktree_prefix"] = raw["worktree_prefix"]
     if "pnpm_version" in raw:
