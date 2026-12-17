@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -173,6 +173,61 @@ it("returns Approved when every grounded finding is non-actionable", async () =>
       recommendation: "Approved", findings: [], observations: [], droppedFindings: 1,
       receipts: [{ traceId, quotedCostUsd: 0.01, costUsd: 0.001, droppedFindings: 1 }],
     });
+  } finally {
+    vi.unstubAllEnvs();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("quotes report a plan and costs with no approval verdict, first or cached (#1641)", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "boomtick-review-quote-"));
+  const socket = join(cwd, "twt.sock");
+  const cachePath = join(cwd, "review-cache.json");
+  const requests: (string | undefined)[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url);
+    req.resume();
+    res.setHeader("content-type", "application/json");
+    switch (req.url) {
+      case "/v1/models":
+        res.end(JSON.stringify({ features: ["request_cost_ceiling", "coding_cost_quote"], data: [{ id: "fixture-model", chat: true, tools: true, json_schema: true }] }));
+        break;
+      case "/v1/chat/completions/quote":
+        res.end(JSON.stringify({ fits: true, cost_upper_bound_usd: 0.01 }));
+        break;
+      default:
+        res.writeHead(404).end();
+    }
+  });
+  server.listen(socket);
+  try {
+    await once(server, "listening");
+    vi.stubEnv("BOOMTICK_REVIEW_CACHE_PATH", cachePath);
+    vi.stubEnv("TWT_UDS", socket);
+    vi.stubEnv("TWT_BASE_URL", "http://localhost/v1");
+    const input = {
+      diff: "diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n-export const version = 1;\n+export const version = 2;\n",
+      files: ["example.ts"], sessionId: "quote-only", maxCostUsd: 0.05, quoteOnly: true,
+    };
+    const quote = await reviewPatch(input);
+    expect(requests).toEqual(["/v1/models", "/v1/chat/completions/quote"]);
+    expect(quote).toMatchObject({ recommendation: null, modelUsed: false, quotedTotalUsd: 0.01, receipts: [] });
+    expect(quote.chunks).toEqual([{ files: ["example.ts"], quotedCostUsd: 0.01 }]);
+
+    const cached = await reviewPatch(input);
+    expect(requests).toHaveLength(2);
+    expect(cached.recommendation).toBeNull();
+
+    // A pre-#1641 cache entry with a fake approval must not revive it.
+    const legacyPath = join(cwd, "legacy-cache.json");
+    const legacy = JSON.parse(readFileSync(cachePath, "utf8")) as Record<string, { recommendation: string }>;
+    for (const entry of Object.values(legacy)) entry.recommendation = "Approved";
+    writeFileSync(legacyPath, JSON.stringify(legacy));
+    vi.stubEnv("BOOMTICK_REVIEW_CACHE_PATH", legacyPath);
+    const revived = await reviewPatch(input);
+    expect(requests).toHaveLength(2);
+    expect(revived.recommendation).toBeNull();
   } finally {
     vi.unstubAllEnvs();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
