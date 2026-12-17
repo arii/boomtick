@@ -67,17 +67,20 @@ td --help
 
 #### 2. Docker Container (`ghcr.io/arii/boomtick`)
 
-For containerized environments, CI runners, or isolated execution, Boomtick provides official OCI container images hosted on GitHub Container Registry.
+The published image is the Node.js review runner behind the BoomTick AI Code Review action (`action.yml`). It contains no Python and no `td` CLI; install those from option 1 instead. The supported way to use it is the GitHub Action. The same runner can be run locally against a checkout:
 
 ```bash
-# Pull the latest image
 docker pull ghcr.io/arii/boomtick:latest
 
-# Run interactive CLI command inside container
-docker run --rm -it -v $(pwd):/app -e GITHUB_TOKEN=$GITHUB_TOKEN ghcr.io/arii/boomtick:latest td --help
+# Review PR 123 in the current checkout (the runner writes its report there)
+docker run --rm -v $(pwd):/github/workspace \
+  -e GITHUB_TOKEN=$GITHUB_TOKEN \
+  -e GEMINI_API_KEY=$GEMINI_API_KEY \
+  -e BOOMTICK_PR_NUMBER=123 \
+  ghcr.io/arii/boomtick:latest
 ```
 
-Commit-tagged images are also available for reproducible builds (e.g. `ghcr.io/arii/boomtick:sha-<commit_sha>`).
+Git trust inside the container is limited to the mounted `/github/workspace`; there is no wildcard `safe.directory`. Commit-tagged images are also available for reproducible builds (e.g. `ghcr.io/arii/boomtick:sha-<commit_sha>`).
 
 #### 3. MCP Server via npm (`@arii/boomtick-mcp`)
 
