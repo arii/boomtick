@@ -77,6 +77,19 @@ credits and those expiring within 14 days, including today. Balances are
 operator-provided, not queried or adjusted by receipt spend. Use the same
 `--since` as `twt report` to compare spend for a particular window.
 
+To make a balance count for routing, record it as a verified credit offer:
+`twt credits --config credits.json --record [--source NAME]` stamps the
+balances with the source and verification time (an entry may also carry a
+`models` list limiting it to those model ids; `expires_on` is taken as the end
+of that UTC day). While an offer is fresh (verified within 24 hours) and
+unexpired, strong and Factory selection rank a covered attempt first, the
+quote endpoint reports its effective cost as 0, dispatch holds the attempt
+bound against the remaining balance so concurrent traces cannot spend it
+twice, and the response carries `X-Credit-Offer: <provider>` with the actual
+cost settled afterwards. Stale, expired, out-of-scope or under-funded attempts
+get no credit, and caller cost ceilings and the daily budget still use the
+nominal bound, so credit never widens a hard limit.
+
 Default database: `~/.local/share/twt/catalog.sqlite3`; override with `TWT_DB`
 or `--db`. It contains **full prompts and responses**, including tool arguments.
 New directories are private and the database is chmod 0600. Protect backups,

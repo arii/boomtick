@@ -9,7 +9,62 @@ import httpx
 
 from .audit import credit_rows, inspect_trace, report
 from .catalog import catalog_models, configured_providers, sync
-from .store import Store
+from .store import CREDIT_FRESH_SECONDS, Store
+
+
+def record_credit_offers(store, configured, source):
+    """Record config balances as verified offers, stamped now (#1631).
+
+    Every entry must carry balance_usd and expires_on; a partial record
+    fails instead of silently leaving some providers unverified.
+    """
+    if not isinstance(configured, dict):
+        raise ValueError("credit configuration must be an object keyed by provider")
+    verified_at = datetime.now(UTC).isoformat()
+    for provider, entry in configured.items():
+        if (
+            not isinstance(entry, dict)
+            or entry.get("balance_usd") is None
+            or entry.get("expires_on") is None
+        ):
+            raise ValueError(
+                f"{provider}: recording a credit offer requires balance_usd and expires_on"
+            )
+        expires_on = entry["expires_on"]
+        expires_at = (
+            f"{expires_on}T23:59:59+00:00" if len(expires_on) == 10 else expires_on
+        )
+        store.set_credit_offer(
+            provider,
+            entry["balance_usd"],
+            expires_at,
+            verified_at,
+            models=entry.get("models"),
+            source=source,
+        )
+
+
+def print_verified_offers(store):
+    print(
+        "PROVIDER\tVERIFIED BALANCE USD\tREMAINING USD\tEXPIRES AT (UTC)\tVERIFIED AT (UTC)\tMODELS\tSOURCE\tSTATUS"
+    )
+    current = datetime.now(UTC)
+    for offer in store.credit_offers():
+        remaining = store.credit_remaining(offer["provider"])
+        if datetime.fromisoformat(offer["expires_at"]) <= current:
+            status = "Expired"
+        elif (
+            current - datetime.fromisoformat(offer["verified_at"])
+        ).total_seconds() > CREDIT_FRESH_SECONDS:
+            status = "Stale"
+        else:
+            status = "Fresh"
+        models = ",".join(offer["models"]) if offer["models"] else "all"
+        remaining_label = "Unknown" if remaining is None else f"{remaining:.12g}"
+        print(
+            f"{offer['provider']}\t{offer['balance_usd']:.12g}\t{remaining_label}\t"
+            f"{offer['expires_at']}\t{offer['verified_at']}\t{models}\t{offer['source']}\t{status}"
+        )
 
 
 def since_date(value):
@@ -50,6 +105,16 @@ def main(argv=None):
         "--config", type=Path, help="JSON provider credit configuration"
     )
     credits.add_argument("--since", type=since_date)
+    credits.add_argument(
+        "--record",
+        action="store_true",
+        help="record the --config balances as verified credit offers for routing",
+    )
+    credits.add_argument(
+        "--source",
+        default="operator-config",
+        help="where the recorded balances were verified (default: operator-config)",
+    )
     args = parser.parse_args(argv)
     store = Store(args.db)
     try:
@@ -135,6 +200,10 @@ def main(argv=None):
                     if args.config
                     else {}
                 )
+                if args.record:
+                    record_credit_offers(store, configured, args.source)
+                    print_verified_offers(store)
+                    return
                 groups = report(store.traces(args.since))["groups"]
                 rows = credit_rows(configured, groups, datetime.now(UTC).date())
             except (OSError, ValueError, TypeError, OverflowError) as error:

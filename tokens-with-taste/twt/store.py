@@ -10,6 +10,12 @@ from zoneinfo import ZoneInfo
 OPENAI_DAY_CAP_USD = 4.0
 OPENAI_DAY_ZONE = ZoneInfo("America/Los_Angeles")
 
+# A recorded credit balance is only trusted for routing while its verification
+# is this fresh, and a credit reservation is only held against the balance for
+# this long (a trace that never settles cannot pin the balance forever).
+CREDIT_FRESH_SECONDS = 24 * 3600
+CREDIT_RESERVATION_SECONDS = 3600
+
 
 def now():
     return datetime.now(UTC).isoformat()
@@ -66,6 +72,18 @@ class Store:
             CREATE TABLE IF NOT EXISTS tool_calls (
                 session TEXT NOT NULL, signature TEXT NOT NULL,
                 PRIMARY KEY(session, signature));
+            CREATE TABLE IF NOT EXISTS credit_offers (
+                provider TEXT PRIMARY KEY, balance_usd REAL NOT NULL,
+                expires_at TEXT NOT NULL, verified_at TEXT NOT NULL,
+                models TEXT, source TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS credit_reservations (
+                trace_id TEXT NOT NULL, provider TEXT NOT NULL,
+                cost REAL NOT NULL, reserved_at TEXT NOT NULL,
+                PRIMARY KEY(trace_id, provider));
+            CREATE TABLE IF NOT EXISTS credit_spend (
+                trace_id TEXT NOT NULL, provider TEXT NOT NULL,
+                cost REAL NOT NULL, settled_at TEXT NOT NULL,
+                PRIMARY KEY(trace_id, provider));
             DELETE FROM models WHERE id LIKE '%:batch';
         """)
         self.db.commit()
@@ -282,6 +300,7 @@ class Store:
             self.db.execute(
                 "DELETE FROM openai_reservations WHERE trace_id=?", (trace["trace_id"],)
             )
+            self._settle_credit_spend(trace)
 
     def _backfill_session_spend(self):
         exists = (
@@ -536,6 +555,163 @@ class Store:
                 "SELECT cost FROM daily_reservations WHERE day=?",
                 (day, day),
             )
+        )
+
+    # -- credit offers (#1631) ------------------------------------------------
+    # A credit offer is a balance an operator recorded from a provider source
+    # at verification time. Routing may only spend it while the record is
+    # fresh and unexpired; anything else is treated as no credit at all.
+
+    def set_credit_offer(
+        self, provider, balance_usd, expires_at, verified_at, models=None, source=""
+    ):
+        if (
+            type(balance_usd) not in (int, float)
+            or not math.isfinite(balance_usd)
+            or balance_usd < 0
+        ):
+            raise ValueError("credit balance_usd must be a finite non-negative amount")
+        for label, value in (("expires_at", expires_at), ("verified_at", verified_at)):
+            try:
+                datetime.fromisoformat(value)
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"credit {label} must be an ISO timestamp") from error
+        if models is not None and (
+            not isinstance(models, list)
+            or not all(isinstance(model, str) and model for model in models)
+        ):
+            raise ValueError("credit models must be a list of model ids")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute(
+                """INSERT INTO credit_offers VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(provider) DO UPDATE SET
+                    balance_usd = excluded.balance_usd,
+                    expires_at = excluded.expires_at,
+                    verified_at = excluded.verified_at,
+                    models = excluded.models, source = excluded.source""",
+                (
+                    provider,
+                    float(balance_usd),
+                    expires_at,
+                    verified_at,
+                    json.dumps(models) if models is not None else None,
+                    source,
+                ),
+            )
+
+    def credit_offer(self, provider, at=None):
+        """The recorded offer, or None when it is stale or expired."""
+        at = at or now()
+        row = self.db.execute(
+            "SELECT balance_usd, expires_at, verified_at, models, source "
+            "FROM credit_offers WHERE provider=?",
+            (provider,),
+        ).fetchone()
+        if row is None:
+            return None
+        current = datetime.fromisoformat(at)
+        if datetime.fromisoformat(row["expires_at"]) <= current:
+            return None
+        verified = datetime.fromisoformat(row["verified_at"])
+        if (current - verified).total_seconds() > CREDIT_FRESH_SECONDS:
+            return None
+        return {
+            "provider": provider,
+            "balance_usd": row["balance_usd"],
+            "expires_at": row["expires_at"],
+            "verified_at": row["verified_at"],
+            "models": json.loads(row["models"]) if row["models"] else None,
+            "source": row["source"],
+        }
+
+    def credit_offers(self):
+        """Every recorded offer, including stale or expired ones."""
+        return [
+            {
+                "provider": row["provider"],
+                "balance_usd": row["balance_usd"],
+                "expires_at": row["expires_at"],
+                "verified_at": row["verified_at"],
+                "models": json.loads(row["models"]) if row["models"] else None,
+                "source": row["source"],
+            }
+            for row in self.db.execute(
+                "SELECT provider, balance_usd, expires_at, verified_at, models, source "
+                "FROM credit_offers ORDER BY provider"
+            )
+        ]
+
+    def credit_remaining(self, provider, at=None):
+        """Verified balance minus settled spend and live reservations.
+
+        None when there is no fresh offer. Settled spend counts from the
+        verification time (the balance already reflects earlier spend);
+        reservations older than CREDIT_RESERVATION_SECONDS no longer pin
+        the balance.
+        """
+        at = at or now()
+        offer = self.credit_offer(provider, at)
+        if offer is None:
+            return None
+        settled = math.fsum(
+            cost
+            for (cost,) in self.db.execute(
+                "SELECT cost FROM credit_spend WHERE provider=? AND settled_at>=?",
+                (provider, offer["verified_at"]),
+            )
+        )
+        current = datetime.fromisoformat(at)
+        reserved = math.fsum(
+            cost
+            for cost, reserved_at in self.db.execute(
+                "SELECT cost, reserved_at FROM credit_reservations WHERE provider=?",
+                (provider,),
+            )
+            if (current - datetime.fromisoformat(reserved_at)).total_seconds()
+            <= CREDIT_RESERVATION_SECONDS
+        )
+        return offer["balance_usd"] - settled - reserved
+
+    def reserve_credit(self, trace_id, provider, amount, at=None):
+        """Atomically hold `amount` of the provider's credit for one trace.
+
+        False (nothing held) when the offer is stale/expired or the amount
+        exceeds what remains, so concurrent traces cannot spend the same
+        credit twice; the caller then proceeds as a normal paid attempt.
+        """
+        at = at or now()
+        if type(amount) not in (int, float) or not math.isfinite(amount) or amount < 0:
+            return False
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            remaining = self.credit_remaining(provider, at)
+            if remaining is None or amount > remaining:
+                return False
+            self.db.execute(
+                """INSERT INTO credit_reservations VALUES (?, ?, ?, ?)
+                ON CONFLICT(trace_id, provider) DO UPDATE SET
+                    cost = cost + excluded.cost, reserved_at = excluded.reserved_at""",
+                (trace_id, provider, float(amount), at),
+            )
+        return True
+
+    def _settle_credit_spend(self, trace):
+        """Record credit-covered attempt costs as settled and release holds."""
+        for attempt in trace["attempts"]:
+            if not attempt.get("credit"):
+                continue
+            cost = attempt["cost_usd"]
+            if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+                continue
+            self.db.execute(
+                """INSERT INTO credit_spend VALUES (?, ?, ?, ?)
+                ON CONFLICT(trace_id, provider) DO UPDATE SET
+                    cost = cost + excluded.cost, settled_at = excluded.settled_at""",
+                (trace["trace_id"], attempt["provider"], cost, trace["timestamp"]),
+            )
+        self.db.execute(
+            "DELETE FROM credit_reservations WHERE trace_id=?", (trace["trace_id"],)
         )
 
     def spend_today(self, free_providers=()):
