@@ -94,6 +94,7 @@
         "run",
         "test",
         "src/mcp/http.test.ts",
+        "src/mcp/twt.integration.test.ts",
         "src/lib/session_manager.roundtrip.test.ts"
       ]
     ],
