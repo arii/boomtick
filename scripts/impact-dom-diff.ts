@@ -74,31 +74,31 @@ function normalizeHtml(html: string): string {
     .trim();
 }
 
-function countElements(html: string, selector = '*'): number {
-  const dom = new JSDOM(html);
-  return dom.window.document.querySelectorAll(selector).length;
-}
-
-function summarizeDom(beforeHtml: string, afterHtml: string): DomRouteSummary['metrics'] {
-  const beforeNodes = countElements(beforeHtml);
-  const afterNodes = countElements(afterHtml);
-  const beforeImages = countElements(beforeHtml, 'img');
-  const afterImages = countElements(afterHtml, 'img');
-  const beforeLinks = countElements(beforeHtml, 'a');
-  const afterLinks = countElements(afterHtml, 'a');
-
+function countSelectors(document: Document): { nodes: number; images: number; links: number } {
   return {
-    nodesAdded: Math.max(0, afterNodes - beforeNodes),
-    nodesRemoved: Math.max(0, beforeNodes - afterNodes),
-    imagesAdded: Math.max(0, afterImages - beforeImages),
-    imagesRemoved: Math.max(0, beforeImages - afterImages),
-    linksAdded: Math.max(0, afterLinks - beforeLinks),
-    linksRemoved: Math.max(0, beforeLinks - afterLinks)
+    nodes: document.querySelectorAll('*').length,
+    images: document.querySelectorAll('img').length,
+    links: document.querySelectorAll('a').length
   };
 }
 
-function writeTextDiff(beforeHtml: string, afterHtml: string, outputPath: string): void {
-  const parts = diffLines(beforeHtml, afterHtml);
+function summarizeDom(beforeHtml: string, afterHtml: string): DomRouteSummary['metrics'] {
+  // One parsed DOM per capture serves every count (#1645).
+  const before = countSelectors(new JSDOM(beforeHtml).window.document);
+  const after = countSelectors(new JSDOM(afterHtml).window.document);
+
+  return {
+    nodesAdded: Math.max(0, after.nodes - before.nodes),
+    nodesRemoved: Math.max(0, before.nodes - after.nodes),
+    imagesAdded: Math.max(0, after.images - before.images),
+    imagesRemoved: Math.max(0, before.images - after.images),
+    linksAdded: Math.max(0, after.links - before.links),
+    linksRemoved: Math.max(0, before.links - after.links)
+  };
+}
+
+function writeDiff(beforeText: string, afterText: string, outputPath: string): void {
+  const parts = diffLines(beforeText, afterText);
   const lines = parts.flatMap(part => {
     const prefix = part.added ? '+' : part.removed ? '-' : ' ';
     return part.value
@@ -142,21 +142,7 @@ function extractStructure(html: string): string {
   return structure.join('\n');
 }
 
-function writeStructureDiff(beforeHtml: string, afterHtml: string, outputPath: string): void {
-  const beforeStructure = extractStructure(beforeHtml);
-  const afterStructure = extractStructure(afterHtml);
 
-  const parts = diffLines(beforeStructure, afterStructure);
-  const lines = parts.flatMap(part => {
-    const prefix = part.added ? '+' : part.removed ? '-' : ' ';
-    return part.value
-      .split('\n')
-      .filter(Boolean)
-      .map(line => `${prefix} ${line}`);
-  });
-
-  fs.writeFileSync(outputPath, lines.join('\n'));
-}
 
 function readVisualSummaries(): VisualRouteSummary[] {
   if (!fs.existsSync(VISUAL_SUMMARY_PATH)) return [];
@@ -270,10 +256,10 @@ async function main(): Promise<void> {
     const beforeHtml = normalizeHtml(beforeHtmlRaw);
     const afterHtml = normalizeHtml(afterHtmlRaw);
     const metrics = summarizeDom(beforeHtml, afterHtml);
-    writeTextDiff(beforeHtml, afterHtml, diffPath);
+    writeDiff(beforeHtml, afterHtml, diffPath);
 
     const structureDiffPath = path.join(routeDomDir, `structure-diff${suffix}.txt`);
-    writeStructureDiff(beforeHtmlRaw, afterHtmlRaw, structureDiffPath);
+    writeDiff(extractStructure(beforeHtmlRaw), extractStructure(afterHtmlRaw), structureDiffPath);
 
     const summary: DomRouteSummary = {
       route,
