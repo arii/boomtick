@@ -84,6 +84,49 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+function run(command: string, args: string[], timeout = 120_000): Promise<{ code: number; out: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    child.stderr.on("data", (chunk) => (out += chunk));
+    const timer = setTimeout(() => child.kill("SIGKILL"), timeout);
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve({ code: 1, out });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1, out });
+    });
+  });
+}
+
+// The fixture needs fastapi, httpx and uvicorn next to the twt package. Use
+// the first interpreter that already has them (repo venv in dev); otherwise
+// provision a throwaway venv from the checkout's tokens-with-taste package,
+// so the gate also runs in CI jobs that only install the CLI.
+async function resolvePython(scratchDir: string): Promise<string> {
+  const candidates = [
+    process.env.BOOMTICK_TWT_PYTHON,
+    existsSync(join(repoRoot, ".venv/bin/python")) ? join(repoRoot, ".venv/bin/python") : undefined,
+    "python3",
+  ].filter((candidate): candidate is string => Boolean(candidate));
+  for (const candidate of candidates) {
+    const probe = await run(candidate, ["-c", "import fastapi, httpx, uvicorn"], 30_000);
+    if (probe.code === 0) return candidate;
+  }
+  const venv = join(scratchDir, "venv");
+  const created = await run("python3", ["-m", "venv", venv], 120_000);
+  if (created.code !== 0) throw new Error(`Could not create a Python venv for the TwT fixture:\n${created.out}`);
+  const python = join(venv, "bin/python");
+  const installed = await run(join(venv, "bin/pip"), ["install", "--quiet", join(repoRoot, "tokens-with-taste")], 300_000);
+  if (installed.code !== 0) throw new Error(`Could not install tokens-with-taste for the TwT fixture:\n${installed.out}`);
+  const probe = await run(python, ["-c", "import fastapi, httpx, uvicorn"], 30_000);
+  if (probe.code !== 0) throw new Error(`Provisioned venv still cannot import the TwT dependencies:\n${probe.out}`);
+  return python;
+}
+
 async function waitForModels(base: string): Promise<void> {
   for (let attempt = 0; attempt < 60; attempt++) {
     try {
@@ -144,7 +187,7 @@ beforeAll(async () => {
 
   const twtPort = await freePort();
   twtBase = `http://127.0.0.1:${twtPort}/v1`;
-  const python = process.env.BOOMTICK_TWT_PYTHON ?? (existsSync(join(repoRoot, ".venv/bin/python")) ? join(repoRoot, ".venv/bin/python") : "python3");
+  const python = await resolvePython(scratch);
   twt = spawn(
     python,
     [fixture, "--port", String(twtPort), "--db", join(scratch, "twt.sqlite3"), "--provider-url", `http://127.0.0.1:${stubAddress.port}/v1`],
@@ -158,7 +201,7 @@ beforeAll(async () => {
   } catch (error) {
     throw new Error(`${error instanceof Error ? error.message : error}\nTwT gateway log:\n${twtLog}`);
   }
-}, 90_000);
+}, 420_000);
 
 afterAll(async () => {
   twt?.kill("SIGTERM");
