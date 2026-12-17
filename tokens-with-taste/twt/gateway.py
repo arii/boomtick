@@ -204,8 +204,6 @@ def eligible_models(catalog, provider, body):
         if tier not in routes:
             return []
         candidates = [m for m in candidates if capability_tier(m) == tier]
-    if requested in ROUTE_TIERS and provider.get("free_only"):
-        candidates = [m for m in candidates if m["free"]]
     if requested in ("route:strong", "route:coding"):
         size = estimate_request_tokens(body)
         candidates = [

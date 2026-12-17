@@ -84,7 +84,6 @@
       "base_url": "https://api.groq.com/openai/v1",
       "key_env": "GROQ_API_KEY",
       "map_prefix": "groq",
-      "free_only": true,
       "strict": true,
       "trains_on_free_tier": false,
       "models": {
@@ -123,7 +122,6 @@
       "base_url": "https://integrate.api.nvidia.com/v1",
       "key_env": "NVIDIA_API_KEY",
       "map_prefix": "nvidia_nim",
-      "free_only": true,
       "strict": false,
       "trains_on_free_tier": true,
       "models": {},
@@ -151,7 +149,6 @@
       "base_url": "https://openrouter.ai/api/v1",
       "key_env": "OPENROUTER_API_KEY",
       "map_prefix": "openrouter",
-      "free_only": true,
       "strict": false,
       "trains_on_free_tier": null,
       "models": {},
@@ -179,7 +176,6 @@
       "base_url": "https://api.sambanova.ai/v1",
       "key_env": "SAMBANOVA_API_KEY",
       "map_prefix": "sambanova",
-      "free_only": true,
       "strict": false,
       "trains_on_free_tier": null,
       "models": {
@@ -232,7 +228,6 @@
       "base_url": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
       "key_env": "CLOUDFLARE_API_TOKEN",
       "map_prefix": "cloudflare",
-      "free_only": true,
       "strict": true,
       "trains_on_free_tier": false,
       "models": {

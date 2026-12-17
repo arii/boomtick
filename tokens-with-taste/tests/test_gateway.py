@@ -67,11 +67,11 @@ def setup(store, monkeypatch, count=2, provider_ids=None, **model_overrides):
     return configuration
 
 
-def run(store, configuration, handler, body=None, privacy="standard", session=None):
+def run(store, configuration, handler, body=None, privacy="standard", session=None, max_cost=None):
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             return await Gateway(store, client, configuration).complete(
-                body or REQUEST, privacy, session
+                body or REQUEST, privacy, session, max_cost=max_cost
             )
 
     return asyncio.run(scenario())
@@ -972,17 +972,46 @@ def test_omitted_usage_is_unknown(store, monkeypatch):
     assert store.trace(h["X-Trace-Id"])["prompt_tokens"] is None
 
 
-def test_default_requires_verified_free_eligibility(store, monkeypatch):
-    configuration = setup(store, monkeypatch, 1)
-    configuration[0]["free_only"] = True
-    assert run(store, configuration, lambda r: pytest.fail("not free"))[1] == 503
+def test_paid_offer_on_free_only_provider_needs_a_permitted_ceiling(store, monkeypatch):
+    configuration = setup(store, monkeypatch, 1, max_output_tokens=1024)
+    configuration[0]["free_only"] = True  # legacy flag: free status is offer data, not policy
+    called = []
+
+    def handler(request):
+        called.append(request)
+        return httpx.Response(200, json=reply())
+
+    # A zero ceiling still never sends a paid attempt.
+    assert run(store, configuration, handler, max_cost=0)[1] == 503
+    assert called == []
+    # A permitted ceiling makes the metered offer usable.
+    assert run(store, configuration, handler, max_cost=10)[1] == 200
+    assert len(called) == 1
+    # Explicit model requests keep working as before.
     explicit = {**REQUEST, "model": "p0/chat"}
-    assert (
-        run(
-            store, configuration, lambda r: httpx.Response(200, json=reply()), explicit
-        )[1]
-        == 200
-    )
+    assert run(store, configuration, handler, explicit)[1] == 200
+
+
+def test_coding_route_paid_offer_on_free_only_provider_needs_a_permitted_ceiling(
+    store, monkeypatch
+):
+    configuration = setup(store, monkeypatch, 1, max_output_tokens=1024)
+    configuration[0]["free_only"] = True
+    called = []
+
+    def handler(request):
+        called.append(request)
+        return httpx.Response(200, json=reply())
+
+    coding = {
+        "model": "route:coding",
+        "messages": [{"role": "user", "content": "hello"}],
+        "stream": False,
+    }
+    assert run(store, configuration, handler, coding, max_cost=0)[1] == 503
+    assert called == []
+    assert run(store, configuration, handler, coding, max_cost=10)[1] == 200
+    assert len(called) == 1
 
 
 @pytest.mark.parametrize("payload", [[], {"choices": None}, {"choices": [None]}])
