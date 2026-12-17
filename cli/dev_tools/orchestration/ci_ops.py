@@ -664,47 +664,6 @@ Follow the "Audit comment template" in `docs/agent/issue-audit-rules.md` to post
             raise CLIError(f"Failed to resolve: {', '.join(failed)}")
         return resolved
 
-    def repair_context(
-        self,
-        log: Optional[str] = None,
-        log_file: Optional[str] = None,
-        prNumber: Optional[int] = None,
-    ) -> List[str]:
-        """Assemble repair context for an agent session."""
-        from dev_tools.services.repair_service import RepairService
-
-        pipeline = RepairService()
-        prompts: List[str] = []
-        if log:
-            p_log = pipeline.generate_prompt(log)
-            if p_log:
-                prompts.append(p_log)
-        elif log_file:
-            with open(log_file, encoding="utf-8") as f:
-                for line in f:
-                    p = pipeline.generate_prompt(line)
-                    if p:
-                        prompts.append(p)
-        elif prNumber:
-            repo_name = dev_tools.orchestrator.get_repo_name()
-            g = get_github_client()
-            repo = g.get_repo(repo_name)
-            pr = repo.get_pull(prNumber)
-            check_runs = self.github.fetch_check_runs(pr.head.sha)
-            for run in check_runs:
-                if run.get("conclusion") == "failure":
-                    run_id = run.get("id")
-                    if isinstance(run_id, int):
-                        logs = self.github.fetch_check_run_logs(
-                            run_id, external_id=run.get("external_id")
-                        )
-                        for line in logs.splitlines():
-                            p = pipeline.generate_prompt(line)
-                            if p:
-                                prompts.append(p)
-        # Filter out None values to satisfy return type list[str]
-        return [p for p in prompts if p is not None]
-
     def suggest_next_action(self, repo: Optional[str] = None) -> Dict[str, Any]:
         """Pre-evaluate repository state and provide deterministic suggestions or fallback to LLM."""
         open_prs_res = self.list_prs(state="open", limit=100, repo=repo)

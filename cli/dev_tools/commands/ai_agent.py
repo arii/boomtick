@@ -194,17 +194,6 @@ def agent_group():
 
 
 @agent_group.command()
-@click.option("--log")
-@click.option("--file")
-@click.option("--pr", "--pr-number", "pr", type=int, help="The PR number.")
-@click.pass_context
-def repair_context(ctx, log, file, pr):
-    orch = ctx.obj["ORCHESTRATOR"]
-    res = orch.repair_context(log=log, log_file=file, pr_number=pr)
-    out(ctx, f"Generated {len(res)} prompts.", data={"prompts": res})
-
-
-@agent_group.command()
 @click.option("--logs")
 @click.option("--stdin", is_flag=True)
 @click.option("--worktree", is_flag=True)
