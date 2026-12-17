@@ -126,13 +126,16 @@ def configured_providers():
 
 def _fresh(synced_at, current):
     """A catalog row is current only with a sync stamp inside the window."""
-    if not isinstance(synced_at, str):
-        return False
-    try:
-        stamped = datetime.fromisoformat(synced_at)
-    except ValueError:
-        return False
-    return 0 <= (current - stamped).total_seconds() <= CATALOG_FRESH_SECONDS
+    stamped = None
+    if isinstance(synced_at, str):
+        try:
+            stamped = datetime.fromisoformat(synced_at)
+        except ValueError:
+            stamped = None  # an unparseable stamp is not a fresh stamp
+    return (
+        stamped is not None
+        and 0 <= (current - stamped).total_seconds() <= CATALOG_FRESH_SECONDS
+    )
 
 
 def _selectable(model, current):
