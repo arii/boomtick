@@ -8,7 +8,9 @@
         "depcruise",
         "--config",
         ".dependency-cruiser.config.mjs",
-        "src"
+        "lib",
+        "mcp",
+        "scripts"
       ],
       [
         "pnpm",
