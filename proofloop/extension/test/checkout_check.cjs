@@ -15,6 +15,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const { chromium } = (() => { try { return require('@playwright/test'); } catch { return require('playwright'); } })();
 
 const root = path.resolve(__dirname, '../..');
+const { prepareExtension } = require('./prepare-extension.cjs');
 const taskJs = process.argv.includes('--task-js') ? process.argv[process.argv.indexOf('--task-js') + 1] : null;
 const TOKEN = 'chk-' + crypto.randomBytes(8).toString('hex');
 const tmp = fs.mkdtempSync(path.join(process.env.PROOFLOOP_E2E_TMP || os.tmpdir(), 'proofloop-chk-'));
@@ -34,18 +35,9 @@ const ui = (page) => page.evaluate(() => {
 });
 
 (async () => {
-  const dir = path.join(tmp, 'ext');
-  fs.cpSync(path.join(root, 'extension'), dir, { recursive: true, filter: (s) => !s.includes(`${path.sep}test`) });
-  if (taskJs) fs.copyFileSync(taskJs, path.join(dir, 'assist/task.js'));
-  const { publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const der = publicKey.export({ type: 'spki', format: 'der' });
-  const id = [...crypto.createHash('sha256').update(der).digest().subarray(0, 16)].map((b) => String.fromCharCode(97 + (b >> 4)) + String.fromCharCode(97 + (b & 15))).join('');
-  const mf = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-  mf.key = der.toString('base64');
-  mf.host_permissions.push('http://shop.example.test/*', 'http://apply.vouch.us/*');
-  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(mf));
-  const o = path.join(dir, 'assist/observer.js');
-  fs.writeFileSync(o, fs.readFileSync(o, 'utf8').replace('attachShadow({ mode: "closed" })', 'attachShadow({ mode: "open" })'));
+  const { dir, id } = prepareExtension(root, tmp, ['http://shop.example.test/*', 'http://apply.vouch.us/*'], (extDir) => {
+    if (taskJs) fs.copyFileSync(taskJs, path.join(extDir, 'assist/task.js'));
+  });
 
   const state = path.join(tmp, 'state'), priv = path.join(tmp, 'private');
   fs.mkdirSync(state); fs.mkdirSync(priv);

@@ -16,6 +16,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const { chromium } = (() => { try { return require('@playwright/test'); } catch { return require('playwright'); } })();
 
 const root = path.resolve(__dirname, '../..');
+const { prepareExtension: prepareSharedExtension } = require('./prepare-extension.cjs');
 const testRules = process.argv.includes('--test-rules');
 const TOKEN = 'live-' + crypto.randomBytes(8).toString('hex');
 const tmp = fs.mkdtempSync(path.join(process.env.PROOFLOOP_E2E_TMP || os.tmpdir(), 'proofloop-live-'));
@@ -36,18 +37,7 @@ const RULES = {
 };
 
 function prepareExtension() {
-  const dir = path.join(tmp, 'ext');
-  fs.cpSync(path.join(root, 'extension'), dir, { recursive: true, filter: (s) => !s.includes(`${path.sep}test`) });
-  const { publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const der = publicKey.export({ type: 'spki', format: 'der' });
-  const id = [...crypto.createHash('sha256').update(der).digest().subarray(0, 16)].map((b) => String.fromCharCode(97 + (b >> 4)) + String.fromCharCode(97 + (b & 15))).join('');
-  const mf = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-  mf.key = der.toString('base64');
-  mf.host_permissions.push('https://luma.com/*', 'https://apply.vouch.us/*');
-  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(mf));
-  const o = path.join(dir, 'assist/observer.js');
-  fs.writeFileSync(o, fs.readFileSync(o, 'utf8').replace('attachShadow({ mode: "closed" })', 'attachShadow({ mode: "open" })'));
-  return { dir, id };
+  return prepareSharedExtension(root, tmp, ['https://luma.com/*', 'https://apply.vouch.us/*']);
 }
 
 const ui = (page) => page.evaluate(() => {
