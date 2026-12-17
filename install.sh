@@ -127,7 +127,12 @@ if [ "$BUILD_MCP" -eq 1 ]; then
             npm run build
             npm run sync:mcp-schemas
         else
-            echo "Warning: Neither pnpm nor npm found. Skipping MCP build."
+            echo "Error: Neither pnpm nor npm found, so the MCP server cannot be built. Install pnpm and rerun, or pass --no-mcp to skip the MCP build explicitly." >&2
+            exit 1
+        fi
+        if [ ! -f "mcp/dist/index.js" ]; then
+            echo "Error: MCP build finished without mcp/dist/index.js. Run: pnpm --filter @arii/boomtick-mcp run build" >&2
+            exit 1
         fi
         cd ..
     else

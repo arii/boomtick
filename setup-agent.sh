@@ -56,6 +56,11 @@ STATUS_NODE="PENDING"
 STATUS_GIT="PENDING"
 STATUS_HOOKS="PENDING"
 STATUS_PLAYWRIGHT="PENDING"
+STATUS_TD="PENDING"
+STATUS_MCP="PENDING"
+STATUS_TWT="PENDING"
+STATUS_REGISTRATION="PENDING (optional)"
+READINESS_FAILURES=""
 
 if [ "$(id -u)" -ne 0 ] && ! command -v sudo >/dev/null 2>&1; then
   export NPM_CONFIG_PREFIX="${NPM_CONFIG_PREFIX:-$HOME/.npm-global}"
@@ -379,7 +384,13 @@ EOE
 }
 
 run_validation() {
-  if [ "$SKIP_VALIDATION" = "1" ]; then return 0; fi
+  if [ "$SKIP_VALIDATION" = "1" ]; then
+    STATUS_TD="SKIPPED (SKIP_VALIDATION=1)"
+    STATUS_MCP="SKIPPED (SKIP_VALIDATION=1)"
+    STATUS_TWT="SKIPPED (SKIP_VALIDATION=1)"
+    STATUS_REGISTRATION="SKIPPED (SKIP_VALIDATION=1, optional)"
+    return 0
+  fi
   log "Validation snapshot"
   node --version || true
   npm --version || true
@@ -388,7 +399,7 @@ run_validation() {
   python3 --version || true
   have gh && gh --version | head -n 1 || true
   if have pnpm; then
-    pnpm run doctor || true
+    pnpm run doctor || warn "doctor reported problems; see its output above."
     if have python3 && [ -f "$CLI_ROOT/dev_tools/schema_gen.py" ]; then
       log "Generating CLI schemas and contracts..."
       (
@@ -401,14 +412,45 @@ run_validation() {
         pnpm --filter @arii/boomtick-mcp run sync-contracts
       ) || warn "Failed to generate schemas/contracts."
     fi
-    log "Building MCP server..."
-    pnpm --filter @arii/boomtick-mcp run build || true
-    if command -v td >/dev/null 2>&1; then
-      log "Registering boomtick-mcp in host configurations..."
-      python3 -m dev_tools.maintenance install-mcp --execute || true
-      log "Warming repository agent context index..."
-      python3 -m dev_tools.maintenance warm-context || true
+  fi
+
+  # Required readiness: a successful setup must leave these commands usable.
+  local td_cmd=""
+  if [ -x "$VENV_PATH/bin/td" ]; then td_cmd="$VENV_PATH/bin/td"; elif have td; then td_cmd="td"; fi
+  if [ -n "$td_cmd" ] && "$td_cmd" --help >/dev/null 2>&1; then
+    STATUS_TD="READY ($td_cmd)"
+  else
+    STATUS_TD="FAILED"
+    READINESS_FAILURES="$READINESS_FAILURES td CLI does not respond (rerun without SKIP_PYTHON_DEPS=1 and check $VENV_PATH/bin/td);"
+  fi
+
+  if have pnpm && pnpm --filter @arii/boomtick-mcp run build >/dev/null 2>&1 && [ -f "mcp/dist/index.js" ]; then
+    STATUS_MCP="READY (mcp/dist/index.js)"
+  else
+    STATUS_MCP="FAILED"
+    READINESS_FAILURES="$READINESS_FAILURES MCP server is not built (install pnpm, then run: pnpm --filter @arii/boomtick-mcp run build);"
+  fi
+
+  local twt_cmd=""
+  if [ -x "$VENV_PATH/bin/twt" ]; then twt_cmd="$VENV_PATH/bin/twt"; elif have twt; then twt_cmd="twt"; fi
+  if [ -n "$twt_cmd" ] && "$twt_cmd" --help >/dev/null 2>&1; then
+    STATUS_TWT="READY ($twt_cmd)"
+  else
+    STATUS_TWT="FAILED"
+    READINESS_FAILURES="$READINESS_FAILURES TwT CLI is not available (install it with: pip install -e tokens-with-taste);"
+  fi
+
+  # Optional host integration: reported, never a setup failure.
+  if command -v td >/dev/null 2>&1; then
+    if python3 -m dev_tools.maintenance install-mcp --execute >/dev/null 2>&1; then
+      STATUS_REGISTRATION="DONE (optional)"
+    else
+      STATUS_REGISTRATION="FAILED (optional; MCP still usable over stdio)"
     fi
+    log "Warming repository agent context index..."
+    python3 -m dev_tools.maintenance warm-context || warn "Context warming failed (optional)."
+  else
+    STATUS_REGISTRATION="SKIPPED (td not on PATH, optional)"
   fi
 }
 
@@ -462,7 +504,15 @@ main() {
   echo "Playwright:        $STATUS_PLAYWRIGHT"
   echo "Git Configuration: $STATUS_GIT"
   echo "Git Hooks:         $STATUS_HOOKS"
+  echo "td CLI:            $STATUS_TD"
+  echo "MCP Server:        $STATUS_MCP"
+  echo "TwT CLI:           $STATUS_TWT"
+  echo "Host Registration: $STATUS_REGISTRATION"
   echo "======================"
+
+  if [ -n "$READINESS_FAILURES" ]; then
+    err "Setup finished, but required readiness checks failed:$READINESS_FAILURES"
+  fi
 
   log "Setup complete."
 }
