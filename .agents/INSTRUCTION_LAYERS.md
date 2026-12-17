@@ -6,7 +6,7 @@
 | `cli/dev_tools/cli-schema.json` | Canonical CLI authority | Define UI style rules |
 | `AGENTS.md` | Primary MCP protocol, tool hierarchy, runtime rules | Duplicate CLI schema |
 | `.agents/workflows/` | Task-specific protocols | Redefine core rules |
-| `.agents/audit.config.yaml` | Define what is bad | Suggest fixes or report |
+| `.agents/audit.config.yaml` (absent here) | Per-repo prose rules when a repo opts in | Suggest fixes or report |
 
 ## Resolution Order
 
