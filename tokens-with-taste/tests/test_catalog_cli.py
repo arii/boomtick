@@ -202,7 +202,11 @@ def test_cloudflare_static_models_sync(store, monkeypatch):
             return await sync(store, client)
 
     messages = asyncio.run(scenario())
-    assert "cloudflare: synced 4 models" in messages
+    assert any(
+        "cloudflare: UNVERIFIED checked-in model list" in m
+        and "4 models stored but not selectable" in m
+        for m in messages
+    )
     cf_models = [m for m in store.models() if m["provider"] == "cloudflare"]
     assert len(cf_models) == 4
     assert retired not in {model["id"] for model in cf_models}
@@ -269,7 +273,10 @@ def test_sync_keeps_410_retired_static_model_out_across_syncs(store, monkeypatch
             return [await sync(store, client), await sync(store, client)]
 
     messages = asyncio.run(scenario())
-    assert all("cloudflare: synced 3 models" in m for m in messages)
+    assert all(
+        any("UNVERIFIED checked-in model list" in m for m in batch)
+        for batch in messages
+    )
     ids = {m["id"] for m in store.models() if m["provider"] == "cloudflare"}
     assert retired not in ids and len(ids) == 3
 

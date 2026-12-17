@@ -93,11 +93,14 @@ class Store:
         os.chmod(self.path, 0o600)
 
     def replace_models(self, provider, models):
+        # Every catalog row carries the time it was written; eligibility
+        # treats an unstamped or old row as stale (see catalog._selectable).
+        stamped = [{**m, "synced_at": m.get("synced_at") or now()} for m in models]
         with self.db:
             self.db.execute("DELETE FROM models WHERE provider=?", (provider,))
             self.db.executemany(
                 "INSERT INTO models VALUES (?, ?, ?)",
-                [(provider, m["id"], json.dumps(m)) for m in models],
+                [(provider, m["id"], json.dumps(m)) for m in stamped],
             )
 
     def provider_cooldown(self, provider, current):

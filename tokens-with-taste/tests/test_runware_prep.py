@@ -117,7 +117,9 @@ def test_unpriced_runware_is_never_dispatched_under_a_cost_ceiling(store, monkey
     trace = store.trace(headers["X-Trace-Id"])
     assert status == 503
     assert not any(a["called"] for a in trace["attempts"])
-    assert "cannot be bounded" in trace["attempts"][0]["reason"]
+    # Checked-in Runware rows are not selectable at all (#1632), so the
+    # request fails before any cost-bound question arises.
+    assert "no synced eligible" in trace["attempts"][0]["reason"]
 
 
 def test_cached_runware_rows_are_hidden_after_it_is_turned_off(store, monkeypatch):
@@ -127,6 +129,8 @@ def test_cached_runware_rows_are_hidden_after_it_is_turned_off(store, monkeypatc
         store,
         lambda r: public_catalogs(r) or httpx.Response(200, json={"data": []}),
     )
-    assert {m["provider"] for m in catalog_models(store, providers())} == {"runware"}
+    # Stored for visibility, but checked-in rows are never selectable (#1632).
+    assert [m for m in store.models() if m["provider"] == "runware"]
+    assert catalog_models(store, providers()) == []
     monkeypatch.delenv("TWT_ENABLED_PROVIDERS")
     assert catalog_models(store, providers()) == []
