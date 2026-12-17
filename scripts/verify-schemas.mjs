@@ -19,7 +19,7 @@ async function verifySchemas() {
 
   // 2. Generate CLI schema from Python models
   try {
-    console.log('🔄 Step 1/3: Generating CLI schema from Python models...');
+    console.log('🔄 Step 1/4: Generating CLI schema from Python models...');
     const cliDir = join(process.cwd(), 'cli');
     const existingPythonPath = process.env.PYTHONPATH || '';
     const newPythonPath = existingPythonPath
@@ -45,7 +45,7 @@ async function verifySchemas() {
 
   // 3. Sync TS contracts from CLI schema
   try {
-    console.log('🔄 Step 2/3: Synchronizing TS contracts...');
+    console.log('🔄 Step 2/4: Synchronizing TS contracts...');
     execSync('pnpm --filter @arii/boomtick-mcp sync-contracts', {
       stdio: 'inherit'
     });
@@ -56,12 +56,24 @@ async function verifySchemas() {
 
   // 4. Sync MCP schemas
   try {
-    console.log('🔄 Step 3/3: Synchronizing MCP schemas...');
+    console.log('🔄 Step 3/4: Synchronizing MCP schemas...');
     execSync('pnpm --filter @arii/boomtick-mcp sync:mcp-schemas', {
       stdio: 'inherit'
     });
   } catch (_error) {
     console.error('❌ Failed to synchronize MCP schemas.');
+    process.exit(254);
+  }
+
+  // 5. Contract parity (#1636): the regenerated contracts must also agree
+  // semantically with the packaged CLI schema and with live acceptance.
+  try {
+    console.log('🔄 Step 4/4: Verifying CLI/MCP contract parity...');
+    execFileSync('node', ['scripts/verify-contract-parity.mjs'], {
+      stdio: 'inherit'
+    });
+  } catch (_error) {
+    console.error('❌ Contract parity check failed.');
     process.exit(254);
   }
 
