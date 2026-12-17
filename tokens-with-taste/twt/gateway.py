@@ -136,7 +136,7 @@ def order_providers(providers, catalog, body, privacy):
 
 
 def trace_headers(trace):
-    return {
+    headers = {
         "X-Trace-Id": trace["trace_id"],
         "X-Provider-Used": trace["provider"] or "none",
         "X-Cost-Usd": str(trace["cost_usd"])
@@ -145,6 +145,9 @@ def trace_headers(trace):
         "X-Audit-Flags": ",".join(trace["flags"]),
         "X-Billing-Status": trace.get("billing_status", "unknown"),
     }
+    if trace.get("credit_provider"):
+        headers["X-Credit-Offer"] = trace["credit_provider"]
+    return headers
 
 
 def error_response(message, status):
@@ -800,6 +803,28 @@ class Gateway:
     def cooldown_time(self):
         return self.epoch_offset + self.clock()
 
+    def credit_covered(self, provider, model, bound, cache=None):
+        """True when a fresh credit offer can pay this attempt's bound.
+
+        Conservative: an unbounded attempt, a stale or expired offer, a
+        model the offer does not cover, or a remaining balance below the
+        bound all mean no credit. `cache` memoizes per-provider offer and
+        remaining lookups for one selection pass.
+        """
+        if bound is None:
+            return False
+        provider_id = provider["id"]
+        if cache is None:
+            cache = {}
+        if provider_id not in cache:
+            offer = self.store.credit_offer(provider_id)
+            remaining = self.store.credit_remaining(provider_id) if offer else None
+            cache[provider_id] = (offer, remaining)
+        offer, remaining = cache[provider_id]
+        if offer is None or remaining is None or bound > remaining:
+            return False
+        return offer["models"] is None or model["id"] in offer["models"]
+
     def select_strong(self, catalog, body, privacy, max_cost, budget):
         size = estimate_request_tokens(body)
         disabled = disabled_providers()
@@ -813,6 +838,7 @@ class Gateway:
         factory_task = task in FACTORY_TASKS
         outcomes = self.store.task_outcomes(task) if factory_task else {}
         committed = self.store.daily_committed(now()[:10]) if budget is not None else 0
+        credit_cache = {}
         for provider_order, provider in enumerate(self.providers):
             provider_id = provider["id"]
             if (
@@ -883,10 +909,20 @@ class Gateway:
                     ceiling_blocked = True
                     continue
                 price, input_price, model_id = model_rank(model)
+                # A credit-covered attempt costs the caller nothing, so it
+                # ranks ahead of any uncovered one; caps above still use the
+                # nominal bound, so credit never widens a hard limit.
+                covered = (
+                    0
+                    if not free
+                    and self.credit_covered(provider, model, bound, credit_cache)
+                    else 1
+                )
                 if factory_task:
                     successes, count = outcomes.get(key, (0, 0))
                     efficacy = (successes + 1) / (count + 2)
                     rank = (
+                        covered,
                         float("inf") if bound is None else bound / efficacy,
                         -efficacy,
                         price,
@@ -894,7 +930,7 @@ class Gateway:
                         model_id,
                     )
                 else:
-                    rank = (price, input_price, model_id)
+                    rank = (covered, price, input_price, model_id)
                 if best_rank is None or rank < best_rank:
                     best, best_rank = (provider, model), rank
         return best, paid_block, ceiling_blocked, min(retry_at, default=None)
@@ -1290,6 +1326,24 @@ class Gateway:
                         if reservation in window:
                             window.remove(reservation)
                     continue
+            if not free_model:
+                # Hold this attempt's bound against any fresh credit offer
+                # before dispatch, so concurrent traces cannot spend the
+                # same balance twice. A failed hold is not an error: the
+                # attempt proceeds as a normal paid attempt.
+                credit_bound = (
+                    bound
+                    if bound is not None
+                    else route_cost_bound(attempt["request"], provider, model)
+                )
+                if (
+                    credit_bound is not None
+                    and self.credit_covered(provider, model, credit_bound)
+                    and self.store.reserve_credit(
+                        trace_id, provider["id"], credit_bound
+                    )
+                ):
+                    attempt["credit"] = True
             if is_openai or session or daily_cap is not None:
                 daily_day = now()[:10] if daily_cap is not None else None
                 blocked, openai_day = self.store.reserve_attempt(
@@ -1606,6 +1660,9 @@ class Gateway:
     def finish_trace(self, trace, response_payload, started, context):
         trace["response"] = response_payload
         called = settle_trace_cost(trace)
+        credit_attempt = next((a for a in called if a.get("credit")), None)
+        if credit_attempt is not None:
+            trace["credit_provider"] = credit_attempt["provider"]
         trace["overloaded_attempts"] = [
             {
                 "provider": a["provider"],
@@ -1736,6 +1793,12 @@ def create_app(store=None, client=None, configuration=None):
         )
         if choice:
             bound = route_cost_bound(body, *choice)
+            if bound is not None and gateway.credit_covered(
+                choice[0], choice[1], bound
+            ):
+                # Quote the same effective cost dispatch will use: a
+                # credit-covered attempt costs the caller nothing.
+                bound = 0.0
             if bound is not None and bound <= max_cost:
                 return {"fits": True, "cost_upper_bound_usd": bound}
             return {"fits": False}
