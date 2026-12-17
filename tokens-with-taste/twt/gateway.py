@@ -110,7 +110,7 @@ def model_rank(model):
     )
 
 
-def order_providers(providers, catalog, body, privacy):
+def order_providers(providers, catalog, body, privacy, covered=None):
     def callable_provider(provider):
         return (
             bool(eligible_models(catalog, provider, body))
@@ -126,10 +126,15 @@ def order_providers(providers, catalog, body, privacy):
         )
 
     def rank(provider):
-        best = model_rank(min(eligible_models(catalog, provider, body), key=model_rank))
-        # (price, input): ties keep configured provider order via the
+        best_model = min(eligible_models(catalog, provider, body), key=model_rank)
+        best = model_rank(best_model)
+        # A credit-covered provider costs the caller nothing, so it ranks
+        # ahead of uncovered ones (#1631); without a `covered` callback the
+        # ordering is exactly (price, input) as before.
+        credit = 0 if covered is not None and covered(provider, best_model) else 1
+        # (credit, price, input): ties keep configured provider order via the
         # stable sort below. Unknown prices are inf, so they sort last.
-        return (best[0], best[1])
+        return (credit, best[0], best[1])
 
     ranked = iter(sorted([p for p in providers if callable_provider(p)], key=rank))
     return [next(ranked) if callable_provider(p) else p for p in providers]
@@ -1097,9 +1102,19 @@ class Gateway:
                 }
                 trace["http_status"] = 402
         else:
+            credit_cache = {}
+
+            def credit_covered(provider, model):
+                bound = route_cost_bound(body, provider, model)
+                return bound not in (None, 0.0) and self.credit_covered(
+                    provider, model, bound, credit_cache
+                )
+
             pending = deque(
                 (provider, None)
-                for provider in order_providers(self.providers, catalog, body, privacy)
+                for provider in order_providers(
+                    self.providers, catalog, body, privacy, covered=credit_covered
+                )
             )
         rate_limited = False
         hard_failure = False
