@@ -315,6 +315,11 @@ async function getAIContext(inputData: string): Promise<AIContextEntry[]> {
       reject(err);
     });
 
+    child.stdin.on('error', (err) => {
+      if ((err as NodeJS.ErrnoException).code !== 'EPIPE') {
+        reject(err);
+      }
+    });
     child.stdin.write(inputData);
     child.stdin.end();
   });
