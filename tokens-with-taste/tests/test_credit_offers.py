@@ -203,6 +203,38 @@ def test_covered_dispatch_reports_the_offer_and_settles_actual_cost(store, monke
     assert store.credit_remaining("p0") == pytest.approx(999.90)
 
 
+def test_weak_path_prefers_the_credit_covered_provider(store, monkeypatch):
+    configuration = setup(store, monkeypatch, count=2)
+    pricier_second_provider(store)
+    body = {**REQUEST, "max_tokens": 256}
+    handler = lambda _: httpx.Response(200, json=reply())  # noqa: E731
+
+    _, status, headers = run(store, configuration, handler, body=body)
+    assert status == 200
+    assert headers["X-Provider-Used"] == "p0"  # cheaper wins without credit
+
+    offer(store, provider="p1", verified=REAL_FRESH, expires=REAL_FUTURE)
+    _, status, headers = run(store, configuration, handler, body=body)
+    assert status == 200
+    assert headers["X-Provider-Used"] == "p1"  # credit-covered beats cheaper
+    assert headers["X-Credit-Offer"] == "p1"
+
+
+def test_weak_path_ignores_a_stale_offer(store, monkeypatch):
+    configuration = setup(store, monkeypatch, count=2)
+    pricier_second_provider(store)
+    offer(store, provider="p1", verified=REAL_STALE, expires=REAL_FUTURE)
+    _, status, headers = run(
+        store,
+        configuration,
+        lambda _: httpx.Response(200, json=reply()),
+        body={**REQUEST, "max_tokens": 256},
+    )
+    assert status == 200
+    assert headers["X-Provider-Used"] == "p0"
+    assert "X-Credit-Offer" not in headers
+
+
 def test_uncovered_dispatch_has_no_credit_header(store, monkeypatch):
     configuration = setup(store, monkeypatch, count=1)
     _, status, headers = run(
