@@ -14,7 +14,6 @@
 // The observer's closed shadow root is opened in the copy so the pill can be read.
 // The rule set is a temporary TEST rule set in a temporary state directory, validated by the server like a real one.
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
 const dgram = require('node:dgram');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -24,6 +23,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const { chromium } = (() => { try { return require('@playwright/test'); } catch { return require('playwright'); } })();
 
 const root = path.resolve(__dirname, '../..');
+const { prepareExtension } = require('./prepare-extension.cjs');
 const PORT = 8797;
 const HOST = 'pl-backend.test';
 const tmp = fs.mkdtempSync(path.join(process.env.PROOFLOOP_E2E_TMP || os.tmpdir(), 'proofloop-remote-'));
@@ -45,17 +45,7 @@ async function waitFor(fn, ms = 8000) { const end = Date.now() + ms; for (;;) { 
   const ip = process.argv.includes('--bind-ip') ? process.argv[process.argv.indexOf('--bind-ip') + 1] : await primaryAddress();
   assert.ok(!/^127\.|^::1$/.test(ip), `need a non-loopback address, got ${ip}`);
 
-  const dir = path.join(tmp, 'ext');
-  fs.cpSync(path.join(root, 'extension'), dir, { recursive: true, filter: (s) => !s.includes(`${path.sep}test`) });
-  const { publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const der = publicKey.export({ type: 'spki', format: 'der' });
-  const id = [...crypto.createHash('sha256').update(der).digest().subarray(0, 16)].map((b) => String.fromCharCode(97 + (b >> 4)) + String.fromCharCode(97 + (b & 15))).join('');
-  const mf = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-  mf.key = der.toString('base64');
-  mf.host_permissions.push(`http://${HOST}/*`, 'http://luma.com/*');
-  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(mf));
-  const o = path.join(dir, 'assist/observer.js');
-  fs.writeFileSync(o, fs.readFileSync(o, 'utf8').replace('attachShadow({ mode: "closed" })', 'attachShadow({ mode: "open" })'));
+  const { dir, id } = prepareExtension(root, tmp, [`http://${HOST}/*`, 'http://luma.com/*']);
 
   const state = path.join(tmp, 'state');
   fs.mkdirSync(state);
