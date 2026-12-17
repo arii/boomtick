@@ -10,6 +10,8 @@ From a fresh clone, run the setup script in the repository root. It sets up Node
 ./setup-agent.sh
 ```
 
+`./setup-agent.sh` is the supported first-run path. It ends with a readiness summary for the td CLI, the MCP server and the TwT CLI, and exits nonzero when a required one is not usable, naming the fix for each failure. MCP host registration and context warming are optional and reported separately; their failure does not fail setup. The older `./install.sh` only installs the CLI and builds the MCP server (`--no-mcp` skips the build explicitly); without a package manager it now fails instead of warning and continuing.
+
 Load the saved environment and check the CLI:
 
 ```bash
