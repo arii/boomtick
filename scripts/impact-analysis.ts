@@ -14,13 +14,15 @@ import {
   type ImpactReport
 } from '../lib/impact-analysis-utils';
 
+const SOURCE_DIRS = ['lib', 'mcp', 'scripts'];
+
 async function main() {
   await logHeartbeat('Starting Deployment Impact Analysis');
   console.log('🚀 Running Deployment Impact Analysis...');
 
   try {
-    if (!fs.existsSync('src')) {
-      console.warn('⚠️ No "src" directory found. Skipping detailed impact analysis.');
+    if (!SOURCE_DIRS.some((dir) => fs.existsSync(dir))) {
+      console.warn('⚠️ No "lib", "mcp", or "scripts" directory found. Skipping detailed impact analysis.');
       const changedFiles = getChangedFiles();
       const emptyReport: ImpactReport = {
         changedFiles,
@@ -53,11 +55,13 @@ async function main() {
 
     console.log(`\nFound ${files.length} changed files.`);
 
-    // Find affected files in src/
-    const srcChanges = files.filter(f => f.startsWith('src/'));
+    // Find affected files in lib/, mcp/, and scripts/
+    const sourceChanges = files.filter((f) =>
+      SOURCE_DIRS.some((dir) => f.startsWith(`${dir}/`)),
+    );
 
-    if (srcChanges.length === 0) {
-      console.log('✅ No source code changes in src/. Generating code-only LOW impact report.');
+    if (sourceChanges.length === 0) {
+      console.log('✅ No source code changes in lib/, mcp/, or scripts/. Generating code-only LOW impact report.');
       const emptyReport: ImpactReport = {
         changedFiles: files,
         affectedPages: [],
@@ -106,7 +110,7 @@ async function main() {
       }
     }
 
-    let rawGraphOutput = exec(`${depcruiseBin} src --config ${depCruiseConfig} --ts-config ${tsConfig} --output-type json`);
+    let rawGraphOutput = exec(`${depcruiseBin} ${SOURCE_DIRS.filter((dir) => fs.existsSync(dir)).join(' ')} --config ${depCruiseConfig} --ts-config ${tsConfig} --output-type json`);
     const jsonStart = rawGraphOutput.indexOf('{');
     const jsonEnd = rawGraphOutput.lastIndexOf('}');
     if (jsonStart !== -1 && jsonEnd !== -1 && jsonEnd > jsonStart) {
@@ -118,11 +122,11 @@ async function main() {
     const reverseMap = buildReverseMap(graph);
 
     // Trace layout hierarchy upward from the point of change
-    const { layoutTrace, sharedLayouts } = traceLayoutHierarchyUpward(srcChanges, reverseMap);
-    const finalSrcChanges = Array.from(new Set([...srcChanges, ...sharedLayouts]));
+    const { layoutTrace, sharedLayouts } = traceLayoutHierarchyUpward(sourceChanges, reverseMap);
+    const finalSourceChanges = Array.from(new Set([...sourceChanges, ...sharedLayouts]));
 
-    const allAffected = findAffectedFiles(finalSrcChanges, reverseMap, { includeDynamic: true });
-    const staticAffected = findAffectedFiles(finalSrcChanges, reverseMap, { includeDynamic: false });
+    const allAffected = findAffectedFiles(finalSourceChanges, reverseMap, { includeDynamic: true });
+    const staticAffected = findAffectedFiles(finalSourceChanges, reverseMap, { includeDynamic: false });
 
     // Resolve Dynamic Mapping and URLs
     const dynamicRouteMapping = getDynamicRouteMapping(graph);
