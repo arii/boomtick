@@ -32,8 +32,7 @@ describe('loadProjectConfig', () => {
       monolithic_pr_threshold: 5,
       base_branch: 'develop',
       max_diff_chars: 50000,
-      content_scopes: { docs: 'content/docs/' },
-      ai_synthesis_model: 'gpt-4o'
+      content_scopes: { docs: 'content/docs/' }
     };
     fs.writeFileSync(configPath, JSON.stringify(customConfig));
 

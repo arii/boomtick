@@ -30,7 +30,6 @@ def test_load_custom_config(tmp_path):
         "monolithic_pr_threshold": 5,
         "core_dirs": ["custom/"],
         "max_diff_chars": 50000,
-        "ai_synthesis_model": "gpt-4o",
     }
     config_file.write_text(json.dumps(data))
 
@@ -41,7 +40,6 @@ def test_load_custom_config(tmp_path):
     assert config.monolithic_pr_threshold == 5
     assert config.core_dirs == ["custom/"]
     assert config.max_diff_chars == 50000
-    assert config.ai_synthesis_model == "gpt-4o"
 
 
 def test_import_outside_repo(tmp_path, monkeypatch):

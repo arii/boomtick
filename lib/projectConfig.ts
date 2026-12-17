@@ -7,7 +7,6 @@ export interface ProjectConfig {
   base_branch: string;
   max_diff_chars: number;
   content_scopes: Record<string, string>;
-  ai_synthesis_model: string;
 }
 
 export const DEFAULT_CONFIG: ProjectConfig = {
@@ -21,7 +20,6 @@ export const DEFAULT_CONFIG: ProjectConfig = {
     "blog": "content/blog/",
     "studies": "content/studies/"
   },
-  ai_synthesis_model: "gpt-4o-mini"
 };
 
 /**
@@ -66,17 +64,12 @@ export function loadProjectConfig(explicitPath?: string): ProjectConfig {
       );
     }
 
-    const ai_synthesis_model = typeof raw.ai_synthesis_model === 'string'
-      ? raw.ai_synthesis_model
-      : DEFAULT_CONFIG.ai_synthesis_model;
-
     return {
       core_dirs,
       monolithic_pr_threshold,
       base_branch,
       max_diff_chars,
-      content_scopes,
-      ai_synthesis_model
+      content_scopes
     };
   } catch (err) {
     console.warn('⚠️  Failed to load project_config.json, using defaults.', err);
