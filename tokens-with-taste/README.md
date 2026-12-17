@@ -351,8 +351,12 @@ OpenRouter needs no key for discovery, but **does** need one for inference.
 Missing keys skip authenticated discovery with explicit env names. Per-provider
 listing errors preserve that provider's cache; a successful empty listing
 clears it. Global source fetch errors fail sync without replacing the catalog.
-Catalogs may be stale: refresh before use. Provider endpoint paths that are not
-verified are blocked instead of guessed.
+Catalog rows are selectable only while their sync stamp is fresh (24 hours);
+a retained cache ages out and then surfaces as an empty catalog rather than
+serving stale model IDs and prices. Provider endpoint paths that are not
+verified are blocked instead of guessed: their checked-in model lists are
+stored for visibility with `listed: false` provenance and are never
+selectable, and sync says so instead of reporting them as synced.
 
 Map fields used: `mode`, `max_input_tokens`, `input_cost_per_token`,
 `output_cost_per_token`, `supports_function_calling`, `supports_response_schema`.

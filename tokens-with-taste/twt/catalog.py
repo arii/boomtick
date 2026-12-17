@@ -1,9 +1,16 @@
 import json
 import os
 import re
+from datetime import UTC, datetime
 from importlib.resources import files
 
 import httpx
+
+# Catalog rows are selectable only while the sync that produced them is this
+# fresh. There is no background refresher: an operator runs `twt sync`, and a
+# lapsed sync must surface as an empty catalog (with the gateway's "run twt
+# sync" error) instead of silently serving stale model IDs and prices.
+CATALOG_FRESH_SECONDS = 24 * 3600
 
 LITELLM_SHA = "8054a3cd277ab6e1ae2a9ffa8fe4071a19a8ff65"
 PRICE_URL = f"https://raw.githubusercontent.com/BerriAI/litellm/{LITELLM_SHA}/model_prices_and_context_window.json"
@@ -117,12 +124,33 @@ def configured_providers():
     return providers()
 
 
+def _fresh(synced_at, current):
+    """A catalog row is current only with a sync stamp inside the window."""
+    stamped = None
+    if isinstance(synced_at, str):
+        try:
+            stamped = datetime.fromisoformat(synced_at)
+        except ValueError:
+            stamped = None  # an unparseable stamp is not a fresh stamp
+    return (
+        stamped is not None
+        and 0 <= (current - stamped).total_seconds() <= CATALOG_FRESH_SECONDS
+    )
+
+
+def _selectable(model, current):
+    # Checked-in rows for discovery-blocked providers are stored for
+    # visibility but are never selectable: no live listing vouches for them.
+    return model.get("listed") is not False and _fresh(model.get("synced_at"), current)
+
+
 def catalog_models(store, configuration):
     # Cached rows of a default-off provider stay hidden once it is no longer enabled.
     enabled = {p["id"] for p in providers()}
     disabled = disabled_providers() | {
         p["id"] for p in _all_providers() if p["id"] not in enabled
     }
+    current = datetime.now(UTC)
     local_model = next(
         (p["local_model"] for p in configuration if "local_model" in p), None
     )
@@ -130,7 +158,9 @@ def catalog_models(store, configuration):
         return [
             m
             for m in store.models()
-            if m["provider"] == "ollama" and m["id"] == local_model
+            if m["provider"] == "ollama"
+            and m["id"] == local_model
+            and _selectable(m, current)
         ]
     free_providers = {p["id"] for p in configuration if p.get("free_prototyping")}
     return [
@@ -139,6 +169,7 @@ def catalog_models(store, configuration):
         else m
         for m in store.models()
         if m["provider"] != "ollama"
+        and _selectable(m, current)
         and m["provider"] not in disabled
         and (
             m["provider"] != "openai"
@@ -204,7 +235,7 @@ def output_cap(provider, row, metadata, reference, prices):
     )
 
 
-def normalize(provider, row, prices, router):
+def normalize(provider, row, prices, router, listed=True):
     model_id = row["id"]
     lookup_id = (
         model_id.removeprefix("models/") if provider["id"] == "google" else model_id
@@ -283,7 +314,12 @@ def normalize(provider, row, prices, router):
         "rpm": rpm,
         "daily": known.get("daily"),
         "tpm": known.get("tpm"),
-        "synced_source": provider.get("models_url") or base_url(provider) + "/models",
+        "listed": listed,
+        "synced_source": (
+            provider.get("models_url") or base_url(provider) + "/models"
+            if listed
+            else "checked-in providers.json (no live listing)"
+        ),
         "metadata_source": (
             base_url(provider) + "/models"
             if provider["id"] == "amd-tokenlab"
@@ -379,6 +415,7 @@ async def sync_ollama(store, client, model):
                 "free": True,
                 "rpm": None,
                 "daily": None,
+                "listed": True,
                 "synced_source": source,
                 "metadata_source": source,
                 "price_source": "local",
@@ -450,7 +487,8 @@ async def sync(store, client=None, configuration=None):
                         raise ValueError("Invalid model list")
                 except (httpx.HTTPError, KeyError, ValueError):
                     messages.append(
-                        f"{provider['id']}: FAILED model listing; cached rows retained"
+                        f"{provider['id']}: FAILED model listing; cached rows retained "
+                        "until their sync stamp ages out"
                     )
                     continue
             if listed and provider["id"] != "google":
@@ -458,12 +496,19 @@ async def sync(store, client=None, configuration=None):
                 store.unretire_models(provider["id"], [row["id"] for row in rows])
             retired = store.retired_models(provider["id"])
             models = [
-                normalize(provider, row, prices, router)
+                normalize(provider, row, prices, router, listed=listed)
                 for row in rows
                 if row["id"] not in retired and not row["id"].endswith(":batch")
             ]
             store.replace_models(provider["id"], models)
-            messages.append(f"{provider['id']}: synced {len(models)} models")
+            if listed:
+                messages.append(f"{provider['id']}: synced {len(models)} models")
+            else:
+                messages.append(
+                    f"{provider['id']}: UNVERIFIED checked-in model list "
+                    f"(discovery blocked: {provider['discovery_blocked']}); "
+                    f"{len(models)} models stored but not selectable"
+                )
             if absent:
                 messages.append(
                     f"{provider['id']}: inference SKIPPED missing {', '.join(absent)}"
