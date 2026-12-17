@@ -51,7 +51,8 @@ type ReviewReceipt = {
   droppedFindings: number;
 };
 type ReviewPatchResult = {
-  recommendation: ReviewRecommendation;
+  // Null for a quote: no review ran, so there is no verdict (#1641).
+  recommendation: ReviewRecommendation | null;
   reviewComment: string;
   findings: ReviewGroundedObservation[];
   observations: ReviewGroundedObservation[];
@@ -224,6 +225,9 @@ export async function reviewPatch(raw: unknown): Promise<ReviewPatchResult> {
   if (!reservationTrace) {
     const cached = cache[cacheKey];
     if (cached) {
+      // Quotes cached before #1641 carry a fake "Approved"; a result
+      // with no model used is a quote and must not report a verdict.
+      if (!cached.modelUsed) cached.recommendation = null;
       return structuredClone(cached);
     }
   }
@@ -267,7 +271,7 @@ export async function reviewPatch(raw: unknown): Promise<ReviewPatchResult> {
   const summarizedFiles = groups.flatMap(({ path, summary }) => summary ? [{ path, reason: summary }] : []);
   if (quoteOnly) {
     const result: ReviewPatchResult = {
-      recommendation: "Approved",
+      recommendation: null,
       quotedTotalUsd,
       summarizedFiles,
       chunks: chunks.map(({ groups, quotedCostUsd }) => ({ files: groups.map(({ path }) => path), quotedCostUsd })),
