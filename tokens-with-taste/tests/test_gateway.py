@@ -67,7 +67,15 @@ def setup(store, monkeypatch, count=2, provider_ids=None, **model_overrides):
     return configuration
 
 
-def run(store, configuration, handler, body=None, privacy="standard", session=None, max_cost=None):
+def run(
+    store,
+    configuration,
+    handler,
+    body=None,
+    privacy="standard",
+    session=None,
+    max_cost=None,
+):
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             return await Gateway(store, client, configuration).complete(
@@ -974,7 +982,9 @@ def test_omitted_usage_is_unknown(store, monkeypatch):
 
 def test_paid_offer_on_free_only_provider_needs_a_permitted_ceiling(store, monkeypatch):
     configuration = setup(store, monkeypatch, 1, max_output_tokens=1024)
-    configuration[0]["free_only"] = True  # legacy flag: free status is offer data, not policy
+    configuration[0]["free_only"] = (
+        True  # legacy flag: free status is offer data, not policy
+    )
     called = []
 
     def handler(request):
