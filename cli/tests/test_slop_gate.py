@@ -69,6 +69,14 @@ def test_prose_case_insensitive_advisory(tmp_path):
     )
 
 
+def test_missing_config_means_no_prose_rules(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/page.md").write_text("synergy actually Interface")
+    auditor = slop.AISlopAuditor(str(tmp_path), "audit.config.yaml")
+    assert auditor.run() == ""
+    assert auditor.violations == []
+
+
 def test_config_error_exits_nonzero(tmp_path):
     script = tmp_path / ".agents/scripts/audit-ai-slop.py"
     script.parent.mkdir(parents=True)
