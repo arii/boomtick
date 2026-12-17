@@ -21,6 +21,7 @@
     "test:unit": "vitest run --config vitest.root.config.ts && pnpm run test:proofloop",
     "test": "pnpm run test:unit && pnpm --filter @arii/boomtick-mcp run test && pnpm --filter @arii/boomtick-workflows run test",
     "verify:schemas": "node scripts/verify-schemas.mjs",
+    "verify:contract-parity": "node scripts/verify-contract-parity.mjs",
     "audit:fallow": "fallow",
     "check:runtime-files": "node scripts/check-runtime-files.mjs",
     "doctor": "python3 -m dev_tools.maintenance doctor",
