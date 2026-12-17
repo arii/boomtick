@@ -1278,11 +1278,11 @@ def test_cloudflare_dropped_parts_are_recorded_and_fallback_gets_the_original(
     "disabled, expected",
     [
         ("", "groq"),
-        ("groq,nvidia,openrouter,sambanova,cloudflare", "google"),
+        ("groq,nvidia,openrouter,sambanova,cloudflare", "nebius"),
         ("groq,nvidia,openrouter,sambanova,cloudflare,google", "nebius"),
     ],
 )
-def test_factory_route_uses_catalog_free_then_google_then_nebius(
+def test_factory_route_ranks_by_attempt_data_not_provider_order(
     store, monkeypatch, disabled, expected
 ):
     pool = [
@@ -1330,6 +1330,42 @@ def test_factory_route_uses_catalog_free_then_google_then_nebius(
     assert status == 200
     assert headers["X-Provider-Used"] == expected
     assert called == [expected + ".test"]
+
+
+def test_factory_winner_changes_with_price_data(store, monkeypatch):
+    pool = ["nebius", "google"]
+    config = setup(
+        store,
+        monkeypatch,
+        count=len(pool),
+        provider_ids=pool,
+        max_output_tokens=128,
+        input_price=0.000001,
+        output_price=0.000002,
+    )
+    body = {
+        **REQUEST,
+        "model": "route:coding",
+        "routing_decision": "factory:review",
+        "max_tokens": 32,
+    }
+    handler = lambda req: httpx.Response(200, json=reply())
+    # Equal prices: the deterministic model-id tiebreak picks p0 (nebius).
+    assert (
+        run(store, config, handler, body, session="factory-price")[2]["X-Provider-Used"]
+        == "nebius"
+    )
+    # Raise nebius prices: the winner follows the data, not enumeration order.
+    model = next(m for m in store.models() if m["provider"] == "nebius")
+    store.replace_models(
+        "nebius", [{**model, "input_price": 0.001, "output_price": 0.002}]
+    )
+    assert (
+        run(store, config, handler, body, session="factory-price-2")[2][
+            "X-Provider-Used"
+        ]
+        == "google"
+    )
 
 
 @pytest.mark.parametrize("google_tools", [True, False])
