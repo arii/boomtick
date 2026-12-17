@@ -62,11 +62,13 @@ def detect_and_install_mcp(
 
         # If parent or file exists, we consider this host target active/eligible
         if file_exists or parent_exists or custom_path:
-            entry = dict(mcp_entry)
-            if host == "gemini":
-                entry["env"] = {"GITHUB_TOKEN": "$GITHUB_TOKEN", **entry.get("env", {})}
-            if host == "boomtick-mcp":
-                entry["env"] = {"GITHUB_TOKEN": "$GITHUB_TOKEN", **entry.get("env", {})}
+            entry: Dict[str, Any] = dict(mcp_entry)
+            if host in ("gemini", "boomtick-mcp"):
+                env: Dict[str, Any] = {"GITHUB_TOKEN": "$GITHUB_TOKEN"}
+                current_env = entry.get("env")
+                if isinstance(current_env, dict):
+                    env.update(current_env)
+                entry["env"] = env
             status, msg = update_host_config(path_obj, entry, dry_run=dry_run)
             results.append(
                 {
