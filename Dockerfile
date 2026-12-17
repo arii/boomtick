@@ -18,8 +18,11 @@ RUN pnpm run build:review
 FROM node:24-alpine
 
 RUN apk add --no-cache git jq ca-certificates && \
-    npm install -g dependency-cruiser@18.7.0 && \
-    git config --global --add safe.directory '*'
+    npm install -g dependency-cruiser@18.7.0
+# No wildcard Git trust: docker-entrypoint.sh marks only the mounted
+# ${GITHUB_WORKSPACE:-/github/workspace} as a safe directory. The image runs
+# as root because the runner writes its report into mounted CI workspaces of
+# arbitrary ownership; Git trust stays scoped to that one workspace.
 
 WORKDIR /workspace
 
