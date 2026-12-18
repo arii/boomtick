@@ -55,6 +55,43 @@ def changed_vs_base(worktree, base_ref):
     return [l for l in (res.stdout or "").splitlines() if l.strip()]
 
 
+PUSH_APPROVED_LABEL = "push-approved"
+PUSH_APPROVER = "arii"  # only Ari adds the label; agents must never add it
+
+
+def _push_approval_actor(events):
+    actor = None
+    for e in events:
+        if e.get("label") != PUSH_APPROVED_LABEL:
+            continue
+        actor = e.get("actor") if e.get("event") == "labeled" else None
+    return actor
+
+
+def _push_approved_by_ari(repository, issue_number):
+    try:
+        r = subprocess.run(
+            [
+                "gh",
+                "api",
+                f"repos/{repository}/issues/{issue_number}/timeline?per_page=100",
+                "--paginate",
+                "--jq",
+                '.[] | select(.event == "labeled" or .event == "unlabeled") | {event, actor: .actor.login, label: .label.name}',
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if r.returncode != 0:
+        return False
+    events = [json.loads(x) for x in r.stdout.splitlines() if x.strip()]
+    return _push_approval_actor(events) == PUSH_APPROVER
+
+
 def submit(
     worktree_path,
     title,
@@ -149,6 +186,10 @@ def submit(
         raise SubmitError(f"Invalid PR lookup for {branch}: {exc}") from exc
     if len(urls) > 1:
         raise SubmitError(f"Multiple open PRs for {branch}")
+    if issue is not None and not _push_approved_by_ari(repo, issue):
+        raise SubmitError(
+            "push not approved: Ari must add the push-approved label to the issue (agents must never add it)"
+        )
     refspec = f"{expected_head}:refs/heads/{branch}" if expected_head else branch
     push = _run(["git", "push", "origin", refspec], worktree)
     if push.returncode != 0:

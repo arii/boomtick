@@ -1,4 +1,4 @@
-from dev_tools.commands.flat import _push_approval_actor
+from dev_tools.services.submit_pr import _push_approval_actor
 
 
 def ev(event, actor, label="push-approved"):
