@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.26.1](https://github.com/arii/boomtick/compare/cli-v0.26.0...cli-v0.26.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **harness:** check push-approved after TwT receipt gate ([6d9b88d](https://github.com/arii/boomtick/commit/6d9b88dd6eaa72cbc83c5b9352da2e71816b686b))
+* **harness:** gate push in submit_pr after receipt validation ([393c75b](https://github.com/arii/boomtick/commit/393c75bac403fbc43ea29a01e806006c7d09061e))
+* **harness:** surface push approval check failures ([ff59d91](https://github.com/arii/boomtick/commit/ff59d91e8c5a04248cf9eb2b4567c1d90a164400))
+
 ## [0.26.0](https://github.com/arii/boomtick/compare/cli-v0.25.1...cli-v0.26.0) (2026-12-13)
 
 
