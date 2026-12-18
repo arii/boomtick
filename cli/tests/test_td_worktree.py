@@ -271,7 +271,7 @@ def test_cli_create_issue(origin_repo, monkeypatch):
     gh = commands / "gh"
     issue_json = commands / "issue.json"
     gh.write_text(
-        '#!/bin/sh\n[ "$*" = "api repos/example/checkpoint/issues/99" ] || exit 2\ncat "$(dirname "$0")/issue.json"\n'
+        '#!/bin/sh\ncase "$*" in *timeline*) echo eyJldmVudCI6ICJsYWJlbGVkIiwgImFjdG9yIjogImFyaWkiLCAibGFiZWwiOiAicHVzaC1hcHByb3ZlZCJ9 | base64 -d;; "api repos/example/checkpoint/issues/99") cat "$(dirname "$0")/issue.json";; *) exit 2;; esac\n'
     )
     gh.chmod(0o755)
     issue_data = {
