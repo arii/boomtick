@@ -596,10 +596,6 @@ def submit_issue(ctx, issue, title, base, approve_push):
         )
     try:
         checkpoint = checkpoint_for(root, number)
-        if not _push_approved_by_ari(checkpoint["repository"], number):
-            raise submit_pr.SubmitError(
-                "push not approved: Ari must add the push-approved label to the issue (agents must never add it)"
-            )
         head = exact_head(root)
         with issue_spend.account(checkpoint["repository"], number) as (ledger, _):
             ledger.reconcile()
@@ -631,6 +627,10 @@ def submit_issue(ctx, issue, title, base, approve_push):
                         "base": base,
                     }
                     issue_journal.write_json(path, journal)
+                    if not _push_approved_by_ari(checkpoint["repository"], number):
+                        raise submit_pr.SubmitError(
+                            "push not approved: Ari must add the push-approved label to the issue (agents must never add it)"
+                        )
                     result = submit_pr.submit(
                         root,
                         title,
