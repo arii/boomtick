@@ -528,7 +528,7 @@ print(json.dumps({"status": "success", "result": {
     gh.write_text(
         "#!/bin/sh\n"
         'case "$1 $2" in\n'
-        '"api"*) echo "{"event":"labeled","actor":"arii","label":"push-approved"}";;\n'
+        '"api"*) echo eyJldmVudCI6ICJsYWJlbGVkIiwgImFjdG9yIjogImFyaWkiLCAibGFiZWwiOiAicHVzaC1hcHByb3ZlZCJ9 | base64 -d; echo;;\n'
         '  "pr create") for arg in "$@"; do [ "$arg" != --draft ] || exit 3; done; '
         '     printf "%s\\n" "https://github.com/example/checkpoint/pull/7"; '
         '     echo create >> "$(dirname "$0")/pr-calls";;\n'

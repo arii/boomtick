@@ -84,12 +84,15 @@ def _push_approved_by_ari(repository, issue_number):
             text=True,
             timeout=30,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
     if r.returncode != 0:
         return False
-    events = [json.loads(x) for x in r.stdout.splitlines() if x.strip()]
-    return _push_approval_actor(events) == PUSH_APPROVER
+    try:
+        events = [json.loads(x) for x in r.stdout.splitlines() if x.strip()]
+        return _push_approval_actor(events) == PUSH_APPROVER
+    except ValueError:
+        return False
 
 
 def submit(
