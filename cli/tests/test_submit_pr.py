@@ -12,6 +12,11 @@ from dev_tools.services import submit_pr as sp
 ISSUE = "# Fix login redirect\n\nTouches mcp/login.ts and its tests.\n"
 
 
+@pytest.fixture(autouse=True)
+def _ari_push_approved(monkeypatch):
+    monkeypatch.setattr(sp, "_push_approved_by_ari", lambda repo, issue: True)
+
+
 def _git(args, cwd):
     subprocess.run(["git"] + args, cwd=cwd, capture_output=True, check=True)
 
