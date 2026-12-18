@@ -2,6 +2,12 @@
 
 This document is the primary contract and tool protocol for AI agents operating within this repository.
 
+> **Only always-read instruction file.** CLAUDE.md and .github/copilot-instructions.md are pointers to this file. Everything else (.agents/AGENT_CONTRACT.md, .agents/INSTRUCTION_LAYERS.md, .agents/skills/, .agents/workflows/, docs/) is on demand: read only the piece a task needs. Audit/review rules live in .agents/workflows/; read them only for audit/review tasks.
+>
+> **Local notes:** if .agent-local.md exists at the repo root, read it after this file. It is untracked and gitignored; never commit it.
+>
+> **Dev container:** .devcontainer/devcontainer.json is the canonical environment (Node 24, Python 3.12, pnpm, gh, Docker-in-Docker). Post-create installs dependencies and runs pnpm agent:prime once. Outside the dev container, run pnpm agent:prime once per session; do not rerun unless the checkout/context is stale.
+
 ---
 
 ## 1. Tool Hierarchy & MCP Protocol
@@ -19,7 +25,7 @@ The MCP names use underscores and the CLI names use hyphens:
 
 - Read: `read_repo_context`, `read_issue`, `read_pr`, `search_context`.
 - Issue work: `validate_spec`, `start_issue`, `issue_status`, `check_issue`.
-- Evidence and submission: `diff_ux`, `review_issue`, `submit_issue`.
+- Evidence and submission: `diff_ux`, `review_issue`, `submit_issue`. Push approval is the `push-approved` label on the issue, added only by Ari (`arii`); agents must never add that label or self-approve, and `approvePush` alone is not approval — `submit_issue` verifies the label was added by `arii`.
 
 Use native Git and GitHub for operations outside these tools, including CI logs,
 GitHub issue edits and merges. Repo maintenance and CI jobs use

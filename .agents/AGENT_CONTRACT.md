@@ -1,5 +1,7 @@
 # Agent Contract
 
+On demand only: AGENTS.md is the only always-read instruction file and wins on conflict. Read this contract only when a task needs it.
+
 This document defines the invariant rules for all agent behavior in this
 repository. These rules **always win** over any other instruction layer.
 
@@ -49,5 +51,5 @@ If environment validation fails (runtime mismatch, missing token, stale index):
 1. Stop immediately.
 2. Report the exact mismatch.
 3. Do not attempt to bypass or self-correct the runtime contract.
-4. If `.agent-context.json` is stale, run `pnpm run agent:prime` and re-read
+4. If `.agent-context.json` is stale, run `pnpm agent:prime` once and re-read
    before proceeding.

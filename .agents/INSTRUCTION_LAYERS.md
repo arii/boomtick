@@ -1,12 +1,13 @@
 # Instruction Layers
 
+AGENTS.md is the only always-read instruction file; CLAUDE.md and .github/copilot-instructions.md are pointers to it. This document is on demand.
+
 | File | Use For | Never Use For |
 | -------------------------------- | ------------------------------- | ----------------------- |
 | `.agents/AGENT_CONTRACT.md` | Invariant rules (always wins) | Specify CLI flags |
 | `cli/dev_tools/cli-schema.json` | Canonical CLI authority | Define UI style rules |
 | `AGENTS.md` | Primary MCP protocol, tool hierarchy, runtime rules | Duplicate CLI schema |
-| `.agents/workflows/` | Task-specific protocols | Redefine core rules |
-| `.agents/audit.config.yaml` (absent here) | Per-repo prose rules when a repo opts in | Suggest fixes or report |
+| `.agents/workflows/` | Task-specific protocols, incl. audit/review rules | Redefine core rules |
 
 ## Resolution Order
 
@@ -21,5 +22,4 @@ or a workflow file.
   `read_repo_context` (Tier 1 MCP) to get it.
 - `AGENTS.md` defines the MCP → `td` → bash escalation path
   for every task category. Consult it before any GitHub or repo operation.
-- `CODEX.md` has been removed — its runtime contract is now in `AGENTS.md`
   and enforced by `./setup-agent.sh`.

@@ -169,6 +169,42 @@ def read_repo_context(ctx, repo):
     )
 
 
+PUSH_APPROVED_LABEL = "push-approved"
+PUSH_APPROVER = "arii"  # only Ari adds the label; agents must never add it
+
+
+def _push_approval_actor(events):
+    actor = None
+    for e in events:
+        if e.get("label") != PUSH_APPROVED_LABEL:
+            continue
+        actor = e.get("actor") if e.get("event") == "labeled" else None
+    return actor
+
+
+def _push_approved_by_ari(repository, issue_number):
+    try:
+        r = subprocess.run(
+            [
+                "gh",
+                "api",
+                f"repos/{repository}/issues/{issue_number}/timeline?per_page=100",
+                "--paginate",
+                "--jq",
+                '.[] | select(.event == "labeled" or .event == "unlabeled") | {event, actor: .actor.login, label: .label.name}',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except Exception:
+        return False
+    if r.returncode != 0:
+        return False
+    events = [json.loads(x) for x in r.stdout.splitlines() if x.strip()]
+    return _push_approval_actor(events) == PUSH_APPROVER
+
+
 @cli.command()
 @click.argument("issue", type=ISSUE_NUMBER)
 @click.option("--repo", help="GitHub owner/repository.")
@@ -560,6 +596,10 @@ def submit_issue(ctx, issue, title, base, approve_push):
         )
     try:
         checkpoint = checkpoint_for(root, number)
+        if not _push_approved_by_ari(checkpoint["repository"], number):
+            raise submit_pr.SubmitError(
+                "push not approved: Ari must add the push-approved label to the issue (agents must never add it)"
+            )
         head = exact_head(root)
         with issue_spend.account(checkpoint["repository"], number) as (ledger, _):
             ledger.reconcile()
