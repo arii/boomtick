@@ -84,15 +84,17 @@ def _push_approved_by_ari(repository, issue_number):
             text=True,
             timeout=30,
         )
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return False
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        raise SubmitError(f"push approval check failed: {exc}") from exc
     if r.returncode != 0:
-        return False
+        raise SubmitError(f"push approval check failed: {r.stderr.strip()}")
     try:
         events = [json.loads(x) for x in r.stdout.splitlines() if x.strip()]
         return _push_approval_actor(events) == PUSH_APPROVER
-    except ValueError:
-        return False
+    except ValueError as exc:
+        raise SubmitError(
+            "push approval check failed: invalid timeline response"
+        ) from exc
 
 
 def submit(
