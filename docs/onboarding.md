@@ -4,6 +4,10 @@ Welcome to the `arii/boomtick` repository! This document serves as the single so
 
 ---
 
+## Dev container (canonical)
+
+Open the repo in the dev container (.devcontainer/devcontainer.json: Node 24, Python 3.12, pnpm, gh, Docker-in-Docker). Post-create installs dependencies and runs pnpm agent:prime once; do not rerun prime unless the checkout/context is stale. AGENTS.md is the only always-read instruction file (CLAUDE.md and Copilot are pointers). Per-machine notes go in .agent-local.md at the repo root — untracked and gitignored, never commit it. Use MCP only where it is already installed in your harness.
+
 ## Onboarding Checklist
 
 Use this checklist to ensure all prerequisites and configuration steps are complete when setting up Boomtick in a new repository:
@@ -284,7 +288,7 @@ To maintain a clean history and prevent breaking changes across repositories, ad
 ## Alternatives Considered
 
 - **Maintaining Submodule Integration**: Keeping git submodules as a legacy integration mode. *Rejected* because submodules create deep filesystem dependencies, fragile CI checkouts, and pointer sync friction across downstream repositories.
-- **Separate Quickstart File**: Creating a `docs/quickstart.md` document. *Rejected* because centralizing documentation in `docs/onboarding.md` avoids duplication and documentation fragmentation.
+- **Separate Quickstart File**: Creating a `docs/onboarding.md` document. *Rejected* because centralizing documentation in `docs/onboarding.md` avoids duplication and documentation fragmentation.
 
 ## Architectural Impact
 

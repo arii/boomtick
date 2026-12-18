@@ -271,7 +271,7 @@ def test_cli_create_issue(origin_repo, monkeypatch):
     gh = commands / "gh"
     issue_json = commands / "issue.json"
     gh.write_text(
-        '#!/bin/sh\n[ "$*" = "api repos/example/checkpoint/issues/99" ] || exit 2\ncat "$(dirname "$0")/issue.json"\n'
+        '#!/bin/sh\ncase "$*" in *timeline*) echo eyJldmVudCI6ICJsYWJlbGVkIiwgImFjdG9yIjogImFyaWkiLCAibGFiZWwiOiAicHVzaC1hcHByb3ZlZCJ9 | base64 -d;; "api repos/example/checkpoint/issues/99") cat "$(dirname "$0")/issue.json";; *) exit 2;; esac\n'
     )
     gh.chmod(0o755)
     issue_data = {
@@ -528,7 +528,8 @@ print(json.dumps({"status": "success", "result": {
     gh.write_text(
         "#!/bin/sh\n"
         'case "$1 $2" in\n'
-        '  "pr list") cat "$(dirname "$0")/prs.json";;\n'
+        "*timeline*) echo eyJldmVudCI6ICJsYWJlbGVkIiwgImFjdG9yIjogImFyaWkiLCAibGFiZWwiOiAicHVzaC1hcHByb3ZlZCJ9 | base64 -d;;\n"
+        ' "pr list") cat "$(dirname "$0")/prs.json";;\n'
         '  "pr create") for arg in "$@"; do [ "$arg" != --draft ] || exit 3; done; '
         '     printf "%s\\n" "https://github.com/example/checkpoint/pull/7"; '
         '     echo create >> "$(dirname "$0")/pr-calls";;\n'

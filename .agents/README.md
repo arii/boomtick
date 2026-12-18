@@ -1,5 +1,7 @@
 # .agents/
 
+AGENTS.md (repo root) is the only always-read instruction file; everything here is on demand. Audit/review rules live in workflows/.
+
 This directory contains the agent operating contract, tooling protocols,
 workflows, and supporting scripts for automated operations in this repository.
 
