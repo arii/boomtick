@@ -1,14 +1,11 @@
-name: Synchronized Multi-Target Release Pipeline
+name: Publish Review Image
 
+# Publishes the review image for main only. Tagged releases (npm, PyPI and
+# versioned images) belong to release.yml, the workflow PyPI trusts to publish.
 on:
   push:
     branches:
       - main
-    tags:
-      - 'v*'
-      - 'cli-v*'
-      - 'mcp-v*'
-      - 'action-v*'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -17,14 +14,13 @@ on:
         default: false
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
   packages: write
 
 jobs:
   publish-artifacts:
     timeout-minutes: 60
-    name: Build & Publish Synchronized Artifacts
+    name: Build & Publish Review Image
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -36,7 +32,6 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -69,76 +64,6 @@ jobs:
       - name: Sync Schemas and Contracts
         run: pnpm run verify:schemas
 
-      - name: Publish MCP to npm
-        if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && inputs.dry_run != true
-        run: |
-          VERSION=$(node -p "require('./mcp/package.json').version")
-          if npm view "@arii/boomtick-mcp@${VERSION}" version >/dev/null 2>&1; then
-            echo "@arii/boomtick-mcp@${VERSION} is already on npm, skipping publish"
-          else
-            pnpm --filter @arii/boomtick-mcp publish --no-git-checks --access public
-          fi
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Verify MCP version is on npm
-        if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && inputs.dry_run != true
-        run: |
-          VERSION=$(node -p "require('./mcp/package.json').version")
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            if npm view "@arii/boomtick-mcp@${VERSION}" version >/dev/null 2>&1; then
-              echo "npm serves @arii/boomtick-mcp@${VERSION}"
-              exit 0
-            fi
-            sleep 15
-          done
-          echo "::error::npm does not serve @arii/boomtick-mcp@${VERSION} after publishing and waiting about 150 seconds"
-          exit 1
-
-      - name: Bundle MCP into CLI & Build Python Wheel
-        run: |
-          mkdir -p cli/dev_tools/dist
-          cp -r mcp/dist/* cli/dev_tools/dist/
-          cd cli
-          python3 -m pip install --upgrade build
-          python3 -m build
-
-      - name: Check whether CLI version is already on PyPI
-        id: pypi_exists
-        if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && inputs.dry_run != true
-        run: |
-          VERSION=$(python3 -c "import tomllib;print(tomllib.load(open('cli/pyproject.toml','rb'))['project']['version'])")
-          HTTP_CODE=$(curl -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/boomtick-cli/${VERSION}/json") || HTTP_CODE=000
-          if [ "$HTTP_CODE" = "200" ]; then
-            echo "boomtick-cli ${VERSION} is already on PyPI, skipping publish"
-            echo "published=true" >> "$GITHUB_OUTPUT"
-          elif [ "$HTTP_CODE" = "404" ]; then
-            echo "published=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::PyPI check for boomtick-cli ${VERSION} returned HTTP ${HTTP_CODE}; not publishing into an unknown state"
-            exit 1
-          fi
-
-      - name: Publish CLI to PyPI
-        if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && inputs.dry_run != true && steps.pypi_exists.outputs.published != 'true'
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: cli/dist/
-
-      - name: Verify CLI version is on PyPI
-        if: (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && inputs.dry_run != true
-        run: |
-          VERSION=$(python3 -c "import tomllib;print(tomllib.load(open('cli/pyproject.toml','rb'))['project']['version'])")
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            if curl -fsS "https://pypi.org/pypi/boomtick-cli/${VERSION}/json" >/dev/null; then
-              echo "PyPI serves boomtick-cli ${VERSION}"
-              exit 0
-            fi
-            sleep 15
-          done
-          echo "::error::PyPI does not serve boomtick-cli ${VERSION} after publishing and waiting about 150 seconds"
-          exit 1
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -157,10 +82,6 @@ jobs:
             ghcr.io/arii/boomtick-review
             ghcr.io/arii/boomtick
           tags: |
-            type=match,pattern=v(.*),group=1
-            type=match,pattern=cli-v(.*),group=1
-            type=match,pattern=mcp-v(.*),group=1
-            type=match,pattern=action-v(.*),group=1
             type=ref,event=branch
             type=sha,prefix=sha-
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
@@ -212,7 +133,7 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
-          push: ${{ (startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && inputs.dry_run != true }}
+          push: ${{ inputs.dry_run != true }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha

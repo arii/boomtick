@@ -159,6 +159,8 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: cli/dist/
+          # Lets a failed release be re-run after PyPI already took the files.
+          skip-existing: true
 
       - name: Create GitHub Release
         if: github.event_name == 'push'
@@ -201,7 +203,9 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: |
+            ghcr.io/arii/boomtick
+            ghcr.io/arii/boomtick-review
           tags: |
             type=match,pattern=cli-v(.*),group=1
             type=match,pattern=cli-v([0-9]+\.[0-9]+).*,group=1
@@ -232,3 +236,34 @@ jobs:
           echo "Updating floating tag $MAJOR_VERSION to $TAG_NAME"
           git tag -fa "$MAJOR_VERSION" -m "Update floating tag $MAJOR_VERSION to $TAG_NAME"
           git push origin "$MAJOR_VERSION" --force
+
+      # Last, so one missing artifact cannot stop the others from being published.
+      - name: Verify MCP version is on npm
+        if: ${{ !cancelled() && (steps.determine_target.outputs.target == 'mcp' || steps.determine_target.outputs.target == 'all') && steps.determine_target.outputs.dry_run == 'false' }}
+        run: |
+          VERSION=$(node -p "require('./mcp/package.json').version")
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if npm view "@arii/boomtick-mcp@${VERSION}" version >/dev/null 2>&1; then
+              node mcp/scripts/verify-packed-install.mjs --package "@arii/boomtick-mcp@${VERSION}"
+              echo "npm: @arii/boomtick-mcp ${VERSION} installs and runs" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::npm does not serve @arii/boomtick-mcp@${VERSION} after waiting about 150 seconds"
+          exit 1
+
+      - name: Verify CLI version is on PyPI
+        if: ${{ !cancelled() && (steps.determine_target.outputs.target == 'cli' || steps.determine_target.outputs.target == 'all') && steps.determine_target.outputs.dry_run == 'false' }}
+        run: |
+          VERSION=$(.venv/bin/python -c "import tomllib;print(tomllib.load(open('cli/pyproject.toml','rb'))['project']['version'])")
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if .venv/bin/python -m pip download --quiet --no-deps --no-cache-dir --dest "$(mktemp -d)" "boomtick-cli==${VERSION}"; then
+              bash scripts/smoke-cli-install.sh "$(mktemp -d)/venv" "boomtick-cli==${VERSION}"
+              echo "PyPI: boomtick-cli ${VERSION} installs and runs" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::PyPI does not serve boomtick-cli ${VERSION} after waiting about 150 seconds"
+          exit 1

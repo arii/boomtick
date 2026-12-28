@@ -30,9 +30,9 @@ describe('Publish Runner Workflow Validation', () => {
     expect(verifyStep.run).toContain('boomtick-review:test');
   });
   it('should not mask registry publish failures and should verify each registry after publishing', () => {
-    const workflowPath = path.join(__dirname, '../../.github/workflows/publish-runner.yml');
+    const workflowPath = path.join(__dirname, '../../.github/workflows/release.yml');
     const parsed = yaml.parse(fs.readFileSync(workflowPath, 'utf-8'));
-    const steps: Array<{ name?: string; 'continue-on-error'?: boolean }> = (parsed.jobs['publish-docker'] || parsed.jobs['publish-artifacts']).steps;
+    const steps: Array<{ name?: string; 'continue-on-error'?: boolean }> = parsed.jobs.release.steps;
 
     for (const name of ['Publish MCP to npm', 'Publish CLI to PyPI']) {
       const step = steps.find((s) => s.name === name);

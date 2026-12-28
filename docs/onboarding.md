@@ -122,24 +122,12 @@ npx @arii/boomtick-mcp
 Every downstream repository consuming `boomtick` requires workspace configuration files at its root.
 
 #### Step 1: Create `project_config.json`
-Add `project_config.json` to declare base parameters for `td` and AI review model routing.
-
-> **Note:** Only the Gemini API is supported for AI triage and code review at this time. Configurations must specify supported Gemini models (e.g., `gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-1.5-flash`, `gemini-1.5-pro`). Third-party providers and models (such as OpenAI, DeepSeek, or LLaMA) are not supported.
+Add `project_config.json` to declare base parameters for `td`. It does not choose AI models.
 
 ```json
 {
   "github_repo": "your-org/your-repo",
-  "vite_base_path": "/",
-  "triage_chain": {
-    "primary": "gemini-2.5-flash",
-    "fallbacks": ["gemini-1.5-flash"],
-    "max_retries": 2
-  },
-  "code_review_chain": {
-    "primary": "gemini-2.5-pro",
-    "fallbacks": ["gemini-2.5-flash", "gemini-1.5-pro"],
-    "max_retries": 3
-  }
+  "vite_base_path": "/"
 }
 ```
 
