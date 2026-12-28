@@ -9,6 +9,7 @@ workflows, and supporting scripts for automated operations in this repository.
 
 - [`actions-health-check`](skills/actions-health-check/SKILL.md): sample recent GitHub Actions outcomes and elapsed times without rerunning CI.
 - [`add-boomtick-review`](skills/add-boomtick-review/SKILL.md): add opt-in BoomTick PR review to a downstream repo.
+- [`tmux-pair`](skills/tmux-pair/SKILL.md): share a tmux session with the user so both can type commands and read the same pane.
 
 Install an individual skill into your local agent. For example, use the
 [Skills CLI](https://github.com/vercel-labs/skills) for a personal Codex install:
