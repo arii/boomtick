@@ -8,7 +8,8 @@
 // missing transitive dependency because the gateway imports lazily.
 //
 // The run uses an environment with no provider credentials and makes no
-// provider requests. Pass --skip-build to reuse an existing mcp/dist.
+// provider requests. Pass --skip-build to reuse an existing mcp/dist, or
+// --package <npm spec> to check a published version instead of a fresh pack.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -17,6 +18,8 @@ import { fileURLToPath } from "node:url";
 
 const mcpDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const skipBuild = process.argv.includes("--skip-build");
+const packageFlag = process.argv.indexOf("--package");
+const publishedSpec = packageFlag === -1 ? undefined : process.argv[packageFlag + 1];
 const scratch = mkdtempSync(path.join(os.tmpdir(), "boomtick-mcp-packed-"));
 
 // Strip provider credentials so the proof cannot depend on or reach a provider.
@@ -34,18 +37,21 @@ function fail(message) {
 }
 
 try {
-  if (!skipBuild) {
-    run("pnpm", ["run", "build"], { cwd: mcpDir, stdio: "inherit" });
+  if (packageFlag !== -1 && !publishedSpec) throw new Error("--package needs an npm spec");
+  let target = publishedSpec;
+  if (!target) {
+    if (!skipBuild) {
+      run("pnpm", ["run", "build"], { cwd: mcpDir, stdio: "inherit" });
+    }
+    const packOut = run("npm", ["pack", "--json", "--pack-destination", scratch], { cwd: mcpDir });
+    const [{ filename }] = JSON.parse(packOut);
+    target = path.join(scratch, filename);
   }
-
-  const packOut = run("npm", ["pack", "--json", "--pack-destination", scratch], { cwd: mcpDir });
-  const [{ filename }] = JSON.parse(packOut);
-  const tarball = path.join(scratch, filename);
 
   const installDir = path.join(scratch, "install");
   mkdirSync(installDir);
   writeFileSync(path.join(installDir, "package.json"), JSON.stringify({ name: "packed-install-check", private: true, type: "module" }));
-  run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", tarball], { cwd: installDir });
+  run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", target], { cwd: installDir });
 
   const installedManifest = JSON.parse(
     readFileSync(path.join(installDir, "node_modules", "@arii", "boomtick-mcp", "package.json"), "utf8"),
@@ -75,7 +81,7 @@ try {
   if (receipt.status !== "success" || receipt.result?.echoed !== "packed-ok" || receipt.result?.repeat !== 2) {
     throw new Error(`unexpected echo receipt: ${JSON.stringify(receipt)}`);
   }
-  console.log("verify-packed-install: ok (vendored registry imported, echo workflow ran from the packed tarball)");
+  console.log(`verify-packed-install: ok (vendored registry imported, echo workflow ran from ${publishedSpec ?? "the packed tarball"})`);
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
 } finally {

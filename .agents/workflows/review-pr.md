@@ -5,19 +5,8 @@
 2. Verify runtime: `python3 -m dev_tools.maintenance doctor`
 3. Track progress systematically in `review-status.md`.
 
-## 2. Multi-Tiered Model Configuration & Fallbacks
-The review system leverages a dynamic, resilient provider strategy configured in `project_config.json`:
-- **triage_chain**: Configured for initial triage.
-  - *Primary*: `gemini-2.5-flash` (or env override `AI_TRIAGE_CHAIN_PRIMARY`).
-  - *Fallbacks*: `gemini-1.5-flash` (or env override `AI_TRIAGE_CHAIN_FALLBACKS`).
-- **code_review_chain**: Configured for deep, specialized review.
-  - *Primary*: `gemini-2.5-pro` (or env override `AI_SPECIALIST_CHAIN_PRIMARY`).
-  - *Fallbacks*: `gemini-2.5-flash`, `gemini-1.5-pro` (or env override `AI_SPECIALIST_CHAIN_FALLBACKS`).
-
-*(Note: Boomtick exclusively supports the Gemini API for AI code review at this time. Ensure `GEMINI_API_KEY` is provided.)*
-
-**Fallback Registry Mechanism:**
-In case of recoverable errors (429 rate limits, 50x server errors), the client automatically retries with exponential backoff and cascades through the defined fallback models. This ensures zero-disruption execution even during API degradation.
+## 2. Model selection
+The review runner picks a Gemini model itself (`lib/geminiModelPicker.ts`), or uses `GEMINI_MODEL` when set. `project_config.json` has no model settings. `GEMINI_API_KEY` is required.
 
 ## 3. Triage vs. Specialist Review Decision
 Review execution must utilize the multi-tiered model pipeline based on diff complexity to optimize cost and quality:

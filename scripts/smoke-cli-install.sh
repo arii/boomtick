@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Clean-install smoke test for the td CLI (#1368).
-# Installs cli/ into a fresh venv with no repo-root PYTHONPATH, then runs
+# Installs cli/ (or the pip requirement given as the second argument, such as a
+# published boomtick-cli==X.Y.Z) into a fresh venv with no repo-root PYTHONPATH, then runs
 # `td --help` and two read-only commands with no GitHub credentials.
 # torch is installed first from the CPU-only index (avoids CUDA wheels pulled in
 # by sentence-transformers); everything else resolves from PyPI only.
@@ -8,12 +9,13 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 venv="${1:-$(mktemp -d)/venv}"
+package="${2:-$repo_root/cli}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 python3 -m venv "$venv"
 "$venv/bin/pip" install --quiet --index-url https://download.pytorch.org/whl/cpu torch
-"$venv/bin/pip" install --quiet "$repo_root/cli"
+"$venv/bin/pip" install --quiet "$package"
 
 # Run from outside the checkout with a scrubbed environment.
 cat > "$work/spec.md" <<'SPEC'
