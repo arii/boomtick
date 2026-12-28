@@ -49,24 +49,6 @@
     "cli/tests/test_audit_r3_batch.py": {
       "test_no_remote_server_literal_in_source:OSError,ValueError": 1
     },
-    "proofloop/harness/executor.py": {
-      "_judge:InvalidReply": 1
-    },
-    "proofloop/harness/handoff.py": {
-      "feedback_counts:ValueError": 1
-    },
-    "proofloop/harness/import_takeout.py": {
-      "main:ValueError,AttributeError": 1
-    },
-    "proofloop/harness/page_assist.py": {
-      "_origin:ValueError": 1
-    },
-    "proofloop/harness/replay_loop.py": {
-      "read_feedback:expr": 1
-    },
-    "proofloop/harness/services.py": {
-      "extract_json:expr": 1
-    },
     "scripts/run-python-tool.py": {
       "is_tool_available:Exception": 1
     },

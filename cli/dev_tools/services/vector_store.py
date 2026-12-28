@@ -44,7 +44,7 @@ SKIP_DIRS = frozenset(
         ".pytest_cache",
     }
 )
-SKIP_PATHS = ("docs/archive/", "proofloop/PLAN.md", "proofloop/TRACKING.md")
+SKIP_PATHS = ("docs/archive/",)
 
 
 def default_store_paths(repo_root: str) -> Tuple[str, str]:

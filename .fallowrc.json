@@ -7,8 +7,7 @@
     ".dependency-cruiser.config.mjs"
   ],
   "ignorePatterns": [
-    "cli",
-    "proofloop/harness/tests"
+    "cli"
   ],
   // Required at runtime by the workflows bundle vendored into mcp/dist/vendor/workflows
   // (workflows/src/providers, state.ts, echo.ts); mcp/src does not import them directly.

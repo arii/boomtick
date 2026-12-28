@@ -100,7 +100,7 @@ Config path: `~/.cursor/mcp.json` or `.cursor/mcp.json`
 
 ## 4. Commands
 
-- `pnpm test`: root Vitest suite, ProofLoop tests, then the MCP and workflows package suites
+- `pnpm test`: root Vitest suite, then the MCP and workflows package suites
 - `pnpm run test:python` — Python (pytest) suite
 - `python3 -m dev_tools.maintenance preflight`: doctor, type-check (MCP, workflows, root `tsc`), lint, overlap, merge simulation (no tests)
 - `pnpm run lint` — eslint, oxlint, package lint, Python lint/format and fallow
@@ -115,7 +115,7 @@ Config path: `~/.cursor/mcp.json` or `.cursor/mcp.json`
 - No new dependency without saying what it replaces or enables.
 - No placeholder code that returns fake success. Fail loudly or don't ship it.
 - Docs describe what exists. Verify every path, script and workflow you mention.
-- Before reporting done, run `python3 -m dev_tools.maintenance preflight` and paste the result. Also run `python3 .agents/scripts/audit-ai-slop.py`, which CI runs and preflight does not. Run focused functional checks when behavior changes. Since #1533, the TypeScript integration checks block and the root Vitest and ProofLoop suites report without blocking. CI and release still run Python suites; they are not a blanket local requirement.
+- Before reporting done, run `python3 -m dev_tools.maintenance preflight` and paste the result. Also run `python3 .agents/scripts/audit-ai-slop.py`, which CI runs and preflight does not. Run focused functional checks when behavior changes. Since #1533, the TypeScript integration checks block and the root Vitest suite reports without blocking. CI and release still run Python suites; they are not a blanket local requirement.
 
 ## 5. Code Map
 
@@ -123,7 +123,6 @@ Config path: `~/.cursor/mcp.json` or `.cursor/mcp.json`
 - `cli` — Python CLI source
 - `tokens-with-taste` — standalone Python 3.11+ LLM gateway and token/cost audit package
 - `workflows`: constrained LangGraph.js workflows behind the standalone workflow runner
-- `proofloop` — ProofLoop extension, harness and tests
 - `lib`, `scripts` — TypeScript review/impact-analysis code and helper scripts
 - `src` — review runner (`src/reviewers`)
 - `tests` — root Vitest unit tests
