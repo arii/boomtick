@@ -122,7 +122,7 @@ const vectors = (JSON.parse(readFileSync(new URL('../fixtures/agent-ledger/intak
   vectors: HashVector[];
 }).vectors;
 
-describe('Agent Ledger intake hash matches scripts/ledger_intake.py', () => {
+describe('Agent Ledger intake hash matches the Python reference vectors', () => {
   const load = () => runInNewContext(source + '\n({ normalize, dedupeHash, intakeId });', { ...context }) as {
     normalize: (value: string) => string;
     dedupeHash: (title: string, repo: string) => string;

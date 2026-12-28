@@ -23,7 +23,7 @@ const RESPONSE_HEADERS = ['Timestamp', ...FIELDS];
 // Each maps to the note section it is parsed from, or to the [issue] prefix for title and repo.
 const REQUIRED_FIELDS = ['title', 'repo', 'problem', 'scope', 'done_when'];
 const FIELD_LABELS = {title: 'title', repo: 'repo', problem: 'Problem', scope: 'Out of scope', done_when: 'Done when'};
-// Python str.isspace() set, used for strip() and re \s in ledger_intake.normalize().
+// Python str.isspace() set, used for strip() and re \s in the Python normalize() in check_unicode_parity.py.
 const PY_SPACE = '\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
 const PY_SPACE_EDGES = new RegExp('^[' + PY_SPACE + ']+|[' + PY_SPACE + ']+$', 'g');
 const PY_SPACE_RUNS = new RegExp('[' + PY_SPACE + ']+', 'g');
@@ -123,7 +123,7 @@ function dedupKey(row) {
     .slice(0, 8).map(byte => (byte & 255).toString(16).padStart(2, '0')).join('');
 }
 
-// Mirrors scripts/ledger_intake.py normalize(): NFKC, strip, casefold, collapse whitespace.
+// Mirrors the Python normalize() in check_unicode_parity.py: NFKC, strip, casefold, collapse whitespace.
 function casefold(text) {
   let out = '';
   for (const char of text) {

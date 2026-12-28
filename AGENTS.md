@@ -119,12 +119,18 @@ Config path: `~/.cursor/mcp.json` or `.cursor/mcp.json`
 
 ## 5. Code Map
 
+| Repo | Holds | Visibility |
+| --- | --- | --- |
+| `arii/skills` | Ari's personal skills | Private |
+| `arii/boomtick` | Shared tools and shared skills | Public |
+| `arii/remote-server` | Only what runs or describes the S5 server and Buttons | Public |
+
 - `mcp` — MCP server source
 - `cli` — Python CLI source
 - `tokens-with-taste` — standalone Python 3.11+ LLM gateway and token/cost audit package
 - `workflows`: constrained LangGraph.js workflows behind the standalone workflow runner
 - `lib`, `scripts` — TypeScript review/impact-analysis code and helper scripts
-- `src` — review runner (`src/reviewers`)
+- `src` — `index.css`, read by the repo-context builder
 - `tests` — root Vitest unit tests
 - `docs` — project documentation
 
