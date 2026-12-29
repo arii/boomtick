@@ -7,8 +7,8 @@ is upgraded. It also checks that the hash vectors use only code points assigned 
     python3.11 apps-script/agent-ledger-hook/check_unicode_parity.py
 
 Needs node (any recent version; Code.gs runs in a vm context). Exits 1 on any difference or on
-an unassigned code point in the vectors. The Python normalize() below mirrors
-scripts/ledger_intake.py in arii/remote-server: NFKC, strip, casefold, collapse whitespace.
+an unassigned code point in the vectors. The Python normalize() below is the
+reference: NFKC, strip, casefold, collapse whitespace.
 """
 
 import json

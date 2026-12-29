@@ -9,6 +9,12 @@ workflows, and supporting scripts for automated operations in this repository.
 
 - [`actions-health-check`](skills/actions-health-check/SKILL.md): sample recent GitHub Actions outcomes and elapsed times without rerunning CI.
 - [`add-boomtick-review`](skills/add-boomtick-review/SKILL.md): add opt-in BoomTick PR review to a downstream repo.
+- [`ai-slop-cleanup`](skills/ai-slop-cleanup/SKILL.md): remove AI-generated cruft from a codebase and get it to a clean, verifiable state.
+- [`boomtick`](skills/boomtick/SKILL.md): call the BoomTick MCP tools without validation errors.
+- [`browser`](skills/browser/SKILL.md): control Chrome through Browser MCP.
+- [`hostile-anti-slop-audit`](skills/hostile-anti-slop-audit/SKILL.md): adversarial pre-merge audit of code, prose and frontend UX.
+- [`independent-tests`](skills/independent-tests/SKILL.md): acceptance tests written by a party independent of the implementation, with red-green proof.
+- [`issue-coder`](skills/issue-coder/SKILL.md): implement one explicitly approved issue in a scoped worktree, verify it and hand off the PR.
 - [`tmux-pair`](skills/tmux-pair/SKILL.md): share a tmux session with the user so both can type commands and read the same pane.
 
 Install an individual skill into your local agent. For example, use the

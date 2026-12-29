@@ -12,6 +12,7 @@ Usage:
     python3 scripts/agent_ledger.py update --source Kiro --key task-ab12cd34ef56 --status Done --note "finished"
     python3 scripts/agent_ledger.py claim --source Kiro --key task-ab12cd34ef56
     python3 scripts/agent_ledger.py read [--store-file PATH]
+    python3 scripts/agent_ledger.py read --live [--status Act]
 
 `new` mints a unique task-<id> key and puts it in the Link field, so two tasks
 about the same URL stay distinct under the hook's latest-per-key folding. `post`
@@ -19,13 +20,15 @@ keeps the legacy behavior (the --link URL doubles as the key) and warns.
 `update`/`claim` post under an existing key (from `new` or `read`).
 
 Set AGENT_LEDGER_SHEET_ID (or pass --sheet-id) and AGENT_LEDGER_TOKEN for
-Sheets access. Issue intakes go to the response tab; claims, updates and
+Sheets access. Without a token, --token-file (default GOOGLE_TOKEN_FILE) names
+an authorized-user OAuth file, and the CLI mints an access token from it. Issue intakes go to the response tab; claims, updates and
 other notes go to Bookkeeping. Only issue intakes can use the Form.
 
 `read` prints the last captured snapshot from the ledger-hook's export: the
 Drive file named by AGENT_LEDGER_FILE_ID (fetched with AGENT_LEDGER_TOKEN), or
 a local JSONL copy passed with --store-file. Keys are exact; the snapshot lags
-live state by the export cadence.
+live state by the export cadence. `read --live` reads the response and
+Bookkeeping tabs of the Sheet directly and folds them to the latest row per key.
 
 On S5, run inside the `remote-terminal-1` Docker container, never on the S5 host.
 """
@@ -54,6 +57,7 @@ F_LINK = "entry.1391612799"
 STATUSES = ["Act", "Later", "Needs Okay", "Done"]
 
 SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
+DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token"
 INTAKE_TAB = "Form Responses 1"
 BOOKKEEPING_TAB = "Bookkeeping"
 SHEET_RANGE = os.environ.get("AGENT_LEDGER_SHEET_RANGE", f"'{INTAKE_TAB}'!A1")
@@ -170,6 +174,97 @@ def fetch_sheet_values(sheet_id, token, range_):
     with urllib.request.urlopen(req, timeout=30) as resp:
         payload = json.loads(resp.read().decode("utf-8", "replace") or "{}")
     return payload.get("values") or []
+
+
+def access_token(token_path):
+    """Mint a fresh access token from the refresh token in an authorized-user file."""
+    with open(token_path) as handle:
+        info = json.load(handle)
+    body = urllib.parse.urlencode(
+        {
+            "client_id": info["client_id"],
+            "client_secret": info["client_secret"],
+            "refresh_token": info["refresh_token"],
+            "grant_type": "refresh_token",
+        }
+    ).encode()
+    request = urllib.request.Request(
+        info.get("token_uri") or DEFAULT_TOKEN_URI, data=body, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        token = json.load(response).get("access_token")
+    if not token:
+        raise RuntimeError("token refresh returned no access_token")
+    return token
+
+
+def resolve_token(args):
+    """--token wins; otherwise mint one from --token-file when it is set."""
+    if args.token or not args.token_file:
+        return args.token
+    return access_token(args.token_file)
+
+
+def ledger_key(row):
+    """The Link, else a task-<id> in the note, else the note."""
+    key = (row.get("Link") or "").strip()
+    if key:
+        return key
+    note = (row.get("Item / Note") or "").strip()
+    m = re.search(r"task-[a-zA-Z0-9_-]+", note)
+    return m.group(0) if m else note
+
+
+def fold_latest_per_key(rows):
+    """Latest row per key wins."""
+    folded = {}
+    for r in rows:
+        folded[ledger_key(r)] = r
+    return list(folded.values())
+
+
+def cmd_read_live(args):
+    """Print the live Sheet state. Bookkeeping rows are read after intake rows,
+    so a claim or update wins over the intake row with the same key."""
+    if not args.sheet_id:
+        print(
+            json.dumps(
+                {"error": "read --live requires AGENT_LEDGER_SHEET_ID or --sheet-id"}
+            )
+        )
+        return 1
+    token = resolve_token(args)
+    if not token:
+        print(
+            json.dumps(
+                {
+                    "error": "read --live requires AGENT_LEDGER_TOKEN, --token, "
+                    "GOOGLE_TOKEN_FILE or --token-file"
+                }
+            )
+        )
+        return 1
+    rows = []
+    for tab in (INTAKE_TAB, BOOKKEEPING_TAB):
+        values = fetch_sheet_values(args.sheet_id, token, f"'{tab}'")
+        if not values:
+            print(json.dumps({"error": "empty Agent Ledger tab: " + tab}))
+            return 1
+        header, *body = values
+        rows.extend(dict(zip(header, row)) for row in body)
+    items = [
+        {
+            "key": ledger_key(r),
+            "status": r.get("Status", ""),
+            "owner": r.get("Agent / Source", ""),
+            "updated": r.get("Timestamp", ""),
+            "note": r.get("Item / Note", ""),
+        }
+        for r in fold_latest_per_key(rows)
+        if not args.status or r.get("Status") == args.status
+    ]
+    print(json.dumps({"live": True, "items": items}, indent=2))
+    return 0
 
 
 def is_intake(note, status):
@@ -358,6 +453,11 @@ def main():
         default=__import__("os").environ.get("AGENT_LEDGER_TOKEN"),
         help="Drive/Sheets OAuth access token (used for --sheet-id append and read)",
     )
+    ap.add_argument(
+        "--token-file",
+        default=os.environ.get("GOOGLE_TOKEN_FILE"),
+        help="authorized-user OAuth file to mint a token from when --token is unset",
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def add_write(p, need_note=True, need_key=False):
@@ -384,12 +484,21 @@ def main():
     add_write(p, need_note=False, need_key=True)
     p = sub.add_parser("read")
     p.add_argument("--store-file")
+    p.add_argument(
+        "--live", action="store_true", help="read the Sheet, not the snapshot"
+    )
+    p.add_argument("--status", choices=STATUSES, default=None, help="with --live")
     p = sub.add_parser("history")
     p.add_argument("--key", required=True)
     p.add_argument("--store-file")
 
     args = ap.parse_args()
 
+    if args.cmd == "read" and args.live:
+        return cmd_read_live(args)
+    if args.cmd == "read" and args.status:
+        print(json.dumps({"error": "read --status requires --live"}))
+        return 1
     if args.cmd in ("read", "history"):
         (cmd_read if args.cmd == "read" else cmd_history)(args)
         return 0
@@ -408,6 +517,8 @@ def main():
         )
         return 1
     if args.sheet_id:
+        if not args.dry_run:
+            args.token = resolve_token(args)
         if args.cmd == "new":
             key = "task-" + uuid.uuid4().hex[:12]
             note = args.note
