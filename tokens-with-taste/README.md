@@ -351,6 +351,9 @@ OpenRouter needs no key for discovery, but **does** need one for inference.
 Missing keys skip authenticated discovery with explicit env names. Per-provider
 listing errors preserve that provider's cache; a successful empty listing
 clears it. Global source fetch errors fail sync without replacing the catalog.
+`twt serve` and `twt_service.py` run the same sync at startup and every 12
+hours, and retry hourly after a failure, so `twt sync` by hand is only for an
+immediate refresh or for `twt` commands with no gateway running.
 Catalog rows are selectable only while their sync stamp is fresh (24 hours);
 a retained cache ages out and then surfaces as an empty catalog rather than
 serving stale model IDs and prices. Provider endpoint paths that are not

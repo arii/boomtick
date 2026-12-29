@@ -27,6 +27,7 @@ from .catalog import (
     missing,
     ollama_running_context,
     provider_names,
+    refresh_catalog,
     require_local_ollama,
     resolve_model,
 )
@@ -1706,6 +1707,8 @@ class Gateway:
 
 def create_app(store=None, client=None, configuration=None):
     storage = store or Store()
+    # An injected client or provider list means the caller owns the catalog.
+    owns_catalog = client is None and configuration is None
     configuration = configured_providers() if configuration is None else configuration
     http = client or httpx.AsyncClient(
         timeout=float(os.environ.get("TWT_UPSTREAM_TIMEOUT_SECONDS", "120")),
@@ -1715,7 +1718,13 @@ def create_app(store=None, client=None, configuration=None):
 
     @asynccontextmanager
     async def lifespan(app):
+        refresh = (
+            asyncio.create_task(refresh_catalog(storage)) if owns_catalog else None
+        )
         yield
+        if refresh:
+            refresh.cancel()
+            await asyncio.gather(refresh, return_exceptions=True)
         if client is None:
             await http.aclose()
         if store is None:

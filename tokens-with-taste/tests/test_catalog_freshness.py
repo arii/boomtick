@@ -10,6 +10,9 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
+from fastapi.testclient import TestClient
+from twt import catalog, gateway
 from twt.catalog import OPENROUTER_URL, PRICE_URL, catalog_models, normalize, sync
 
 FAKE = {
@@ -110,3 +113,58 @@ def test_normalize_marks_checked_in_provenance():
     listed_row = normalize(FAKE, {"id": "alpha"}, {}, {})
     assert listed_row["listed"] is True
     assert listed_row["synced_source"].endswith("/models")
+
+
+@pytest.mark.parametrize("broken", ["listing", "price source"])
+def test_refresh_retries_a_failed_sync_and_keeps_the_last_good_rows(
+    store, monkeypatch, caplog, broken
+):
+    monkeypatch.setenv("FAKE_KEY", "test-only-placeholder")
+    run_sync(store, handler_with(["alpha"]), [FAKE])
+
+    def price_source_down(request):
+        return httpx.Response(503)
+
+    failure = handler_with(None) if broken == "listing" else price_source_down
+    handlers = iter([failure, handler_with(["beta"])])
+
+    async def one_sync(store):
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(next(handlers))
+        ) as client:
+            return await sync(store, client, [FAKE])
+
+    waits = []
+
+    async def sleep(seconds):
+        waits.append((seconds, selectable_ids(store, [FAKE])))
+        if len(waits) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(catalog, "sync", one_sync)
+    monkeypatch.setattr(catalog.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(catalog.refresh_catalog(store))
+
+    assert waits == [
+        (catalog.CATALOG_RETRY_SECONDS, {"alpha"}),
+        (catalog.CATALOG_REFRESH_SECONDS, {"beta"}),
+    ]
+    assert catalog.CATALOG_REFRESH_SECONDS < catalog.CATALOG_FRESH_SECONDS
+    assert "Catalog sync failed" in caplog.text
+
+
+def test_only_a_gateway_that_owns_its_catalog_refreshes_it(store, monkeypatch):
+    started = []
+
+    async def refresh(store):
+        started.append(store)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(gateway, "refresh_catalog", refresh)
+    with TestClient(gateway.create_app(store, configuration=[])) as client:
+        client.get("/v1/models")
+    assert started == []
+    with TestClient(gateway.create_app(store)) as client:
+        assert client.get("/v1/models").status_code == 200
+    assert started == [store]

@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 import os
 import re
 from datetime import UTC, datetime
@@ -7,10 +9,15 @@ from importlib.resources import files
 import httpx
 
 # Catalog rows are selectable only while the sync that produced them is this
-# fresh. There is no background refresher: an operator runs `twt sync`, and a
-# lapsed sync must surface as an empty catalog (with the gateway's "run twt
-# sync" error) instead of silently serving stale model IDs and prices.
+# fresh. The gateway syncs itself at startup and well inside this window
+# (refresh_catalog). If every retry fails, the lapsed sync must surface as an
+# empty catalog (with the gateway's "run twt sync" error) instead of silently
+# serving stale model IDs and prices.
 CATALOG_FRESH_SECONDS = 24 * 3600
+CATALOG_REFRESH_SECONDS = 12 * 3600
+CATALOG_RETRY_SECONDS = 3600
+
+logger = logging.getLogger("uvicorn.error")
 
 LITELLM_SHA = "8054a3cd277ab6e1ae2a9ffa8fe4071a19a8ff65"
 PRICE_URL = f"https://raw.githubusercontent.com/BerriAI/litellm/{LITELLM_SHA}/model_prices_and_context_window.json"
@@ -517,3 +524,20 @@ async def sync(store, client=None, configuration=None):
     finally:
         if owned:
             await client.aclose()
+
+
+async def refresh_catalog(store):
+    """Sync now, then before the rows expire. A failed sync keeps the stored rows."""
+    while True:
+        try:
+            messages = await sync(store)
+            failed = [m for m in messages if ": FAILED " in m]
+        except Exception as error:  # noqa: BLE001 - the loop must outlive any failure
+            failed = [f"{type(error).__name__}: {error}"]
+        if failed:
+            logger.warning("Catalog sync failed, will retry: %s", "; ".join(failed))
+        else:
+            logger.info("Catalog synced")
+        await asyncio.sleep(
+            CATALOG_RETRY_SECONDS if failed else CATALOG_REFRESH_SECONDS
+        )
