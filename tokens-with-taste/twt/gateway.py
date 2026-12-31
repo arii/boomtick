@@ -1943,6 +1943,26 @@ def create_app(store=None, client=None, configuration=None):
             )
         return receipt_for_trace(storage.trace(trace_id))
 
+    @app.get("/v1/credits")
+    async def credits(request: Request):
+        origin = request.headers.get("origin")
+        if origin is not None and not loopback_origin(origin):
+            return error_response("Only loopback origins are allowed", 403)
+        result = {
+            "credits": [
+                {
+                    "provider": offer["provider"],
+                    "source": offer["source"],
+                    "remaining": offer["remaining"],
+                    "unit": offer["unit"],
+                    "expires_at": offer["expires_at"],
+                    "verified_at": offer["verified_at"],
+                }
+                for offer in storage.credit_offers()
+            ]
+        }
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     @app.get("/v1/observability")
     async def observability(
         request: Request,

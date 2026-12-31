@@ -46,24 +46,32 @@ def record_credit_offers(store, configured, source):
 
 def print_verified_offers(store):
     print(
-        "PROVIDER\tVERIFIED BALANCE USD\tREMAINING USD\tEXPIRES AT (UTC)\tVERIFIED AT (UTC)\tMODELS\tSOURCE\tSTATUS"
+        "PROVIDER\tVERIFIED BALANCE\tREMAINING\tUNIT\tEXPIRES AT (UTC)\tVERIFIED AT (UTC)\tMODELS\tSOURCE\tSTATUS"
     )
     current = datetime.now(UTC)
     for offer in store.credit_offers():
-        remaining = store.credit_remaining(offer["provider"])
-        if datetime.fromisoformat(offer["expires_at"]) <= current:
+        expires_at = offer["expires_at"]
+        if expires_at is not None and datetime.fromisoformat(expires_at) <= current:
             status = "Expired"
         elif (
             current - datetime.fromisoformat(offer["verified_at"])
         ).total_seconds() > CREDIT_FRESH_SECONDS:
             status = "Stale"
+        elif expires_at is None:
+            status = "Unknown"
         else:
             status = "Fresh"
         models = ",".join(offer["models"]) if offer["models"] else "all"
+        remaining = (
+            store.credit_remaining(offer["provider"])
+            if offer["unit"] == "USD" and expires_at is not None
+            else offer["remaining"]
+        )
         remaining_label = "Unknown" if remaining is None else f"{remaining:.12g}"
         print(
-            f"{offer['provider']}\t{offer['balance_usd']:.12g}\t{remaining_label}\t"
-            f"{offer['expires_at']}\t{offer['verified_at']}\t{models}\t{offer['source']}\t{status}"
+            f"{offer['provider']}\t{offer['balance']:.12g}\t{remaining_label}\t"
+            f"{offer['unit']}\t{expires_at or 'Unknown'}\t{offer['verified_at']}\t"
+            f"{models}\t{offer['source']}\t{status}"
         )
 
 
