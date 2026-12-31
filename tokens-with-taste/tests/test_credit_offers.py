@@ -7,6 +7,7 @@ same balance twice, and settled attempt costs draw the balance down.
 
 import asyncio
 import json
+import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -15,6 +16,7 @@ from test_gateway import REQUEST, reply, run, setup
 from twt import cli
 from twt.catalog import catalog_models
 from twt.gateway import Gateway, create_app
+from twt.store import Store
 
 NOW = datetime(2026, 12, 17, tzinfo=UTC)
 FRESH = (NOW - timedelta(hours=1)).isoformat()
@@ -176,6 +178,11 @@ def test_stale_expired_scoped_and_small_offers_do_not_move_selection(
     )  # below the attempt bound
     assert choose(store, configuration)[0]["id"] == "p0"
 
+    store.set_credit_offer("p1", 1000, None, REAL_FRESH, unit="credits")
+    assert choose(store, configuration)[0]["id"] == "p0"
+    store.set_credit_offer("p1", 1000, None, REAL_FRESH)
+    assert choose(store, configuration)[0]["id"] == "p0"
+
 
 # -- dispatch, receipts, quote -------------------------------------------------
 
@@ -316,3 +323,131 @@ def test_record_rejects_partial_entries(store, tmp_path):
         cli.main(
             ["--db", str(store.path), "credits", "--config", str(config), "--record"]
         )
+
+
+def credits_request(store, configuration=None, origin=None, method="GET"):
+    async def scenario():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: pytest.fail("credits read must not dispatch upstream")
+            )
+        ) as upstream:
+            app = create_app(store, upstream, configuration or [])
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+            ) as api:
+                headers = {"Origin": origin} if origin is not None else {}
+                return await api.request(method, "/v1/credits", headers=headers)
+
+    return asyncio.run(scenario())
+
+
+def test_credits_endpoint_preserves_native_units_and_excludes_credentials(
+    store, monkeypatch
+):
+    configuration = setup(store, monkeypatch, count=1)
+    offer(store, provider="p0", balance=100, verified=REAL_FRESH, expires=REAL_FUTURE)
+    assert store.reserve_credit("held", "p0", 5)
+    store.set_credit_offer(
+        "p1",
+        250,
+        None,
+        REAL_FRESH,
+        source="native-source",
+        unit="credits",
+    )
+
+    response = credits_request(store, configuration, "http://127.0.0.1:8000")
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json() == {
+        "credits": [
+            {
+                "provider": "p0",
+                "source": "test",
+                "remaining": 95.0,
+                "unit": "USD",
+                "expires_at": REAL_FUTURE,
+                "verified_at": REAL_FRESH,
+            },
+            {
+                "provider": "p1",
+                "source": "native-source",
+                "remaining": 250.0,
+                "unit": "credits",
+                "expires_at": None,
+                "verified_at": REAL_FRESH,
+            },
+        ]
+    }
+    serialized = response.text
+    assert "test-only-placeholder" not in serialized
+    assert "TEST_KEY_0" not in serialized
+    assert "balance_usd" not in serialized
+    assert "models" not in serialized
+
+
+def test_credits_endpoint_distinguishes_empty_and_expired_states(store):
+    empty = credits_request(store)
+    assert empty.status_code == 200
+    assert empty.json() == {"credits": []}
+
+    offer(store, balance=20, verified=REAL_FRESH, expires=REAL_PAST)
+    expired = credits_request(store)
+    assert expired.status_code == 200
+    assert expired.json()["credits"] == [
+        {
+            "provider": "p0",
+            "source": "test",
+            "remaining": 20.0,
+            "unit": "USD",
+            "expires_at": REAL_PAST,
+            "verified_at": REAL_FRESH,
+        }
+    ]
+
+
+def test_credits_endpoint_enforces_loopback_and_is_read_only(store):
+    for origin in (None, "http://localhost:8000", "http://[::1]:8000"):
+        assert credits_request(store, origin=origin).status_code == 200
+    for origin in ("https://example.com", "http://localhost.example.com"):
+        response = credits_request(store, origin=origin)
+        assert response.status_code == 403
+        assert response.json() == {
+            "error": {"message": "Only loopback origins are allowed"}
+        }
+    assert credits_request(store, method="POST").status_code == 405
+
+
+def test_credits_endpoint_reads_migrated_legacy_offers(tmp_path):
+    path = tmp_path / "legacy.sqlite3"
+    db = sqlite3.connect(path)
+    db.execute(
+        """CREATE TABLE credit_offers (
+        provider TEXT PRIMARY KEY, balance_usd REAL NOT NULL,
+        expires_at TEXT NOT NULL, verified_at TEXT NOT NULL,
+        models TEXT, source TEXT NOT NULL)"""
+    )
+    db.execute(
+        "INSERT INTO credit_offers VALUES (?, ?, ?, ?, ?, ?)",
+        ("legacy", 42.5, REAL_FUTURE, REAL_FRESH, None, "legacy-source"),
+    )
+    db.commit()
+    db.close()
+    storage = Store(path)
+    try:
+        response = credits_request(storage)
+        assert response.status_code == 200
+        assert response.json()["credits"] == [
+            {
+                "provider": "legacy",
+                "source": "legacy-source",
+                "remaining": 42.5,
+                "unit": "USD",
+                "expires_at": REAL_FUTURE,
+                "verified_at": REAL_FRESH,
+            }
+        ]
+    finally:
+        storage.close()

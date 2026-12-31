@@ -90,6 +90,19 @@ cost settled afterwards. Stale, expired, out-of-scope or under-funded attempts
 get no credit, and caller cost ceilings and the daily budget still use the
 nominal bound, so credit never widens a hard limit.
 
+`GET /v1/credits` reads the recorded offers without dispatching upstream
+requests. It uses the same loopback-origin boundary as `/v1/observability` and
+returns a `credits` list with one entry per offer: `provider`, `source`,
+`remaining`, `unit`, `expires_at`, and `verified_at`. Amounts stay in their
+native units and are never converted or combined across providers. `expires_at`
+is JSON `null` when expiry is unknown; it is never inferred. Empty stores,
+expired offers and stale offers remain distinguishable from the response and
+its timestamps, and an empty store returns an empty list. Non-USD offers and
+offers with unknown expiry are visible here but are not eligible for
+USD-denominated routing. The
+response contains no credentials, API keys or tokens and is sent with
+`Cache-Control: no-store`.
+
 Default database: `~/.local/share/twt/catalog.sqlite3`; override with `TWT_DB`
 or `--db`. It contains **full prompts and responses**, including tool arguments.
 New directories are private and the database is chmod 0600. Protect backups,

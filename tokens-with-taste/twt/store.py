@@ -15,6 +15,12 @@ OPENAI_DAY_ZONE = ZoneInfo("America/Los_Angeles")
 # this long (a trace that never settles cannot pin the balance forever).
 CREDIT_FRESH_SECONDS = 24 * 3600
 CREDIT_RESERVATION_SECONDS = 3600
+CREDIT_OFFERS_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS credit_offers (
+        provider TEXT PRIMARY KEY, balance REAL NOT NULL, unit TEXT NOT NULL,
+        expires_at TEXT, verified_at TEXT NOT NULL,
+        models TEXT, source TEXT NOT NULL);
+"""
 
 
 def now():
@@ -29,7 +35,7 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript("""
+        self.db.executescript(f"""
             CREATE TABLE IF NOT EXISTS models (
                 provider TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
                 PRIMARY KEY(provider, id));
@@ -72,10 +78,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS tool_calls (
                 session TEXT NOT NULL, signature TEXT NOT NULL,
                 PRIMARY KEY(session, signature));
-            CREATE TABLE IF NOT EXISTS credit_offers (
-                provider TEXT PRIMARY KEY, balance_usd REAL NOT NULL,
-                expires_at TEXT NOT NULL, verified_at TEXT NOT NULL,
-                models TEXT, source TEXT NOT NULL);
+            {CREDIT_OFFERS_SCHEMA}
             CREATE TABLE IF NOT EXISTS credit_reservations (
                 trace_id TEXT NOT NULL, provider TEXT NOT NULL,
                 cost REAL NOT NULL, reserved_at TEXT NOT NULL,
@@ -86,6 +89,21 @@ class Store:
                 PRIMARY KEY(trace_id, provider));
             DELETE FROM models WHERE id LIKE '%:batch';
         """)
+        credit_columns = {
+            row["name"] for row in self.db.execute("PRAGMA table_info(credit_offers)")
+        }
+        if "balance_usd" in credit_columns:
+            with self.db:
+                self.db.execute(
+                    "ALTER TABLE credit_offers RENAME TO credit_offers_legacy"
+                )
+                self.db.execute(CREDIT_OFFERS_SCHEMA)
+                self.db.execute(
+                    """INSERT INTO credit_offers
+                    SELECT provider, balance_usd, 'USD', expires_at, verified_at,
+                        models, source FROM credit_offers_legacy"""
+                )
+                self.db.execute("DROP TABLE credit_offers_legacy")
         self.db.commit()
         self._backfill_daily_spend()
         self._backfill_openai_spend()
@@ -566,15 +584,32 @@ class Store:
     # fresh and unexpired; anything else is treated as no credit at all.
 
     def set_credit_offer(
-        self, provider, balance_usd, expires_at, verified_at, models=None, source=""
+        self,
+        provider,
+        balance_usd=None,
+        expires_at=None,
+        verified_at=None,
+        models=None,
+        source="",
+        unit="USD",
+        *,
+        balance=None,
     ):
+        if balance is None:
+            balance = balance_usd
+        elif balance_usd is not None:
+            raise ValueError("credit balance and balance_usd are mutually exclusive")
         if (
-            type(balance_usd) not in (int, float)
-            or not math.isfinite(balance_usd)
-            or balance_usd < 0
+            type(balance) not in (int, float)
+            or not math.isfinite(balance)
+            or balance < 0
         ):
-            raise ValueError("credit balance_usd must be a finite non-negative amount")
+            raise ValueError("credit balance must be a finite non-negative amount")
+        if not isinstance(unit, str) or not unit:
+            raise ValueError("credit unit must be a non-empty string")
         for label, value in (("expires_at", expires_at), ("verified_at", verified_at)):
+            if label == "expires_at" and value is None:
+                continue
             try:
                 datetime.fromisoformat(value)
             except (TypeError, ValueError) as error:
@@ -587,15 +622,16 @@ class Store:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.db.execute(
-                """INSERT INTO credit_offers VALUES (?, ?, ?, ?, ?, ?)
+                """INSERT INTO credit_offers VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(provider) DO UPDATE SET
-                    balance_usd = excluded.balance_usd,
+                    balance = excluded.balance, unit = excluded.unit,
                     expires_at = excluded.expires_at,
                     verified_at = excluded.verified_at,
                     models = excluded.models, source = excluded.source""",
                 (
                     provider,
-                    float(balance_usd),
+                    float(balance),
+                    unit,
                     expires_at,
                     verified_at,
                     json.dumps(models) if models is not None else None,
@@ -603,65 +639,50 @@ class Store:
                 ),
             )
 
-    def credit_offer(self, provider, at=None):
-        """The recorded offer, or None when it is stale or expired."""
-        at = at or now()
-        row = self.db.execute(
-            "SELECT balance_usd, expires_at, verified_at, models, source "
-            "FROM credit_offers WHERE provider=?",
-            (provider,),
-        ).fetchone()
-        if row is None:
-            return None
-        current = datetime.fromisoformat(at)
-        if datetime.fromisoformat(row["expires_at"]) <= current:
-            return None
-        verified = datetime.fromisoformat(row["verified_at"])
-        if (current - verified).total_seconds() > CREDIT_FRESH_SECONDS:
-            return None
-        return {
-            "provider": provider,
-            "balance_usd": row["balance_usd"],
+    def _credit_offer(self, row):
+        offer = {
+            "provider": row["provider"],
+            "balance": row["balance"],
+            "unit": row["unit"],
             "expires_at": row["expires_at"],
             "verified_at": row["verified_at"],
             "models": json.loads(row["models"]) if row["models"] else None,
             "source": row["source"],
         }
+        if offer["unit"] == "USD":
+            offer["balance_usd"] = offer["balance"]
+        return offer
 
-    def credit_offers(self):
-        """Every recorded offer, including stale or expired ones."""
-        return [
-            {
-                "provider": row["provider"],
-                "balance_usd": row["balance_usd"],
-                "expires_at": row["expires_at"],
-                "verified_at": row["verified_at"],
-                "models": json.loads(row["models"]) if row["models"] else None,
-                "source": row["source"],
-            }
-            for row in self.db.execute(
-                "SELECT provider, balance_usd, expires_at, verified_at, models, source "
-                "FROM credit_offers ORDER BY provider"
-            )
-        ]
-
-    def credit_remaining(self, provider, at=None):
-        """Verified balance minus settled spend and live reservations.
-
-        None when there is no fresh offer. Settled spend counts from the
-        verification time (the balance already reflects earlier spend);
-        reservations older than CREDIT_RESERVATION_SECONDS no longer pin
-        the balance.
-        """
+    def credit_offer(self, provider, at=None):
+        """The recorded USD offer, or None when unusable for routing."""
         at = at or now()
-        offer = self.credit_offer(provider, at)
-        if offer is None:
+        row = self.db.execute(
+            "SELECT provider, balance, unit, expires_at, verified_at, models, source "
+            "FROM credit_offers WHERE provider=?",
+            (provider,),
+        ).fetchone()
+        if row is None:
             return None
+        offer = self._credit_offer(row)
+        if offer["unit"] != "USD" or offer["expires_at"] is None:
+            return None
+        current = datetime.fromisoformat(at)
+        if datetime.fromisoformat(offer["expires_at"]) <= current:
+            return None
+        verified = datetime.fromisoformat(offer["verified_at"])
+        if (current - verified).total_seconds() > CREDIT_FRESH_SECONDS:
+            return None
+        return offer
+
+    def _credit_remaining(self, offer, at=None):
+        at = at or now()
+        if offer["unit"] != "USD":
+            return offer["balance"]
         settled = math.fsum(
             cost
             for (cost,) in self.db.execute(
                 "SELECT cost FROM credit_spend WHERE provider=? AND settled_at>=?",
-                (provider, offer["verified_at"]),
+                (offer["provider"], offer["verified_at"]),
             )
         )
         current = datetime.fromisoformat(at)
@@ -669,12 +690,38 @@ class Store:
             cost
             for cost, reserved_at in self.db.execute(
                 "SELECT cost, reserved_at FROM credit_reservations WHERE provider=?",
-                (provider,),
+                (offer["provider"],),
             )
             if (current - datetime.fromisoformat(reserved_at)).total_seconds()
             <= CREDIT_RESERVATION_SECONDS
         )
-        return offer["balance_usd"] - settled - reserved
+        return offer["balance"] - settled - reserved
+
+    def credit_offers(self):
+        """Every recorded offer and its last known remaining native amount."""
+        offers = []
+        for row in self.db.execute(
+            "SELECT provider, balance, unit, expires_at, verified_at, models, source "
+            "FROM credit_offers ORDER BY provider"
+        ):
+            offer = self._credit_offer(row)
+            offer["remaining"] = self._credit_remaining(offer)
+            offers.append(offer)
+        return offers
+
+    def credit_remaining(self, provider, at=None):
+        """Verified USD balance minus settled spend and live reservations.
+
+        None when there is no fresh, unexpired offer with known expiry. Settled
+        spend counts from the verification time (the balance already reflects
+        earlier spend); reservations older than CREDIT_RESERVATION_SECONDS no
+        longer pin the balance.
+        """
+        at = at or now()
+        offer = self.credit_offer(provider, at)
+        if offer is None:
+            return None
+        return self._credit_remaining(offer, at)
 
     def reserve_credit(self, trace_id, provider, amount, at=None):
         """Atomically hold `amount` of the provider's credit for one trace.
